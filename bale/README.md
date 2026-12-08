@@ -21,8 +21,9 @@ Since bale.82 the wrapper links Bale's native FFmpeg 9.1 (`bale/ffmpeg-native.js
 `9.1.0-bale.dav1d.1.5.5`, tag `native-ffmpeg-9.1-dav1d-1.5.5`; NuGet writes 9.1 as 9.1.0, the tag
 keeps FFmpeg's name, and the pin check accepts both). It has no FFmpeg patches: Bale's dav1d
 user-picture-buffer patch (`p1`, 8.1.2) existed only for the zero-copy route, which Bale no longer
-uses. That code stays here, but on stock FFmpeg dav1d never asks for the caller's buffers, so a
-stream with `bale_zero_copy=1` fails its first frame (`ZeroCopyMissed`) and the app falls back. The
+uses. On stock FFmpeg dav1d never asks for the caller's buffers, so from bale.82 a stream with
+`bale_zero_copy=1` failed its first frame (`ZeroCopyMissed`) and the app fell back; the route was
+retired in bale.102 (see "Retired debug options"). The
 build script finds the `avcodec-N.dll` (63 for FFmpeg 9) instead of naming the major. dav1d is 1.5.5:
 1.5.4's MSVC atomics shim no longer builds with current MSVC (C7780). FFmpeg 9 removed no API this
 fork uses; gains: HEVC tile-parallel software decoding, HEVC hardening, a d3d11va data-race fix, and
@@ -155,6 +156,14 @@ find the Xbox presentation leak. They are retired: still accepted with their old
 (an unknown `bale_*` key would fail the open, and older Bale builds may still send
 them), ignored, and logged once as `Bale option <key> retired; ignored`. The stage now
 always outputs P010 when bale_gpu can write it (NV12 only for an older bale_gpu).
+
+The dav1d zero-copy route was retired in bale.102. It decoded libdav1d pictures into bale_gpu
+buffers (`bale_zc_*` exports, native patch p1) and wrote them on the GPU into the upload texture;
+FFmpeg 9.1 dropped p1 and Bale stopped sending its keys on 2026-11-27. The keys stay accepted with
+their old ranges: `bale_zero_copy` (0–1) is ignored and logged as retired; `bale_d3d11_upload=6`
+(the shared-UAV pool variant zero-copy used) reads as 0 and is logged as retired, while 1–5 keep
+only turning on the upload diagnostics; `bale_film_grain_mode` 1 and 2 (GPU grain on the zero-copy
+path) keep dav1d's grain, as they did on any stream that was not zero-copy.
 
 ### rav1g delivery diagnostics
 
@@ -399,8 +408,8 @@ when set, keeps upstream behaviour. Each such seek logs
 today's paths (default), `"1"` = decode AV1 with [rav1g](https://github.com/getbale/rav1g)
 (AV1 in D3D12 compute shaders) on `GpuDecoderSampleProvider`. The wrapper consumes the key;
 it is never passed to FFmpeg. Design and review: [design-rav1g-provider.md](design-rav1g-provider.md).
-Frame grabbers never use it. With `"1"`, `bale_zero_copy`, `bale_d3d11_upload` and
-`bale_film_grain_mode` do not apply to the stream (rav1g applies film grain itself).
+Frame grabbers never use it. With `"1"`, `bale_d3d11_upload` and `bale_film_grain_mode` do not
+apply to the stream (rav1g applies film grain itself).
 
 Code: generic `GpuVideoDecoder.h` (decoder interface), `GpuDecoderImagePool.h` (output
 images), `GpuDecoderSampleProvider.h` (the provider); all rav1g glue in `BaleRav1g.h`.
@@ -466,7 +475,7 @@ stream opens on today's dav1d path with the keys above honoured, unless
 `bale_av1_fallback_max_height` (0–8192, default 0 = no limit; bale.59) is set and the
 container's height is above it: then the stream is refused (`Bale AV1: refusing video stream
 (GPU decoder declined, height N above the fallback limit M)`) and, for the default video stream,
-the open fails with `MF_E_UNSUPPORTED_FORMAT`, as a zero-copy refusal does, so the app can replan
+the open fails with `MF_E_UNSUPPORTED_FORMAT`, as the retired zero-copy refusal did, so the app can replan
 (Bale: 1080, so a 4K source never lands on the software decoder). A height the container doesn't
 give (0) is never refused. The decoder itself is
 created on the first temporal unit, after Media Foundation's device is known; a failure
@@ -591,11 +600,10 @@ while CPU stays far below the 4 shared cores; the device's 488.5 MiB fits the 33
 
 ## D3D11 GPU film grain without zero-copy
 
-`bale_film_grain_mode=3` (bale.60) puts AV1 film grain on the GPU for software libdav1d streams
-that are **not** zero-copy, with Direct3D 11 only: no D3D12, no `bale_zc_*`, no
-`bale_d3d11_upload`. Values of the key: 0 = dav1d applies grain on the CPU (default, upstream);
-1 and 2 = GPU grain on the zero-copy path (unchanged; without zero-copy they keep dav1d's grain);
-3 = this path, and on a zero-copy stream the same as 2.
+`bale_film_grain_mode=3` (bale.60) puts AV1 film grain on the GPU for software libdav1d streams,
+with Direct3D 11 only: no D3D12, no `bale_d3d11_upload`. Values of the key: 0 = dav1d applies grain
+on the CPU (default, upstream); 1 and 2 = dav1d's grain (until bale.102 they were GPU grain on the
+retired zero-copy path, and kept dav1d's grain without it); 3 = this path.
 
 Decided before the decoder opens, because dav1d can't start applying grain later. It needs a 4:2:0
 8/10-bit input whose output is NV12 (8-bit) or P010 (10-bit), the grain exports of
@@ -608,9 +616,9 @@ must support NV12/P010 staging textures and pass the grain pass's self-test
 Per frame, swscale converts the picture into a mapped STAGING texture (a ring of three), and
 `bale_grain_gpu_apply` draws it with the frame's grain into a pooled render-target texture
 (`RENDER_TARGET | SHADER_RESOURCE`, not shared) that goes to Media Foundation; a frame without
-grain parameters is copied. The upload device is taken on the first Starting, as for zero-copy, and
+grain parameters is copied. The upload device is taken on the first Starting, and
 the grain handle is created then, before any decode. From then on a failure (device, staging map,
-grain pass) fails the stream like a zero-copy failure (`NotifyError`, the app replans): dav1d no
+grain pass) fails the stream (`NotifyError`, the app replans): dav1d no
 longer applies the grain itself, so there is no CPU fallback after the open. Logs: `Bale film
 grain: D3D11 staged upload active: NV12|P010 WxH`, `... staged frames=N grained=N` every 240 frames,
 and the upload timing line with `repack=0` (fill = swscale, gpu = grain or copy).
@@ -823,7 +831,7 @@ the stage's input format at the decoded size (NV12 for 8-bit when the stage read
 grain pass) into a shader-readable texture, and the `VideoFrameProcessor` writes the processed
 output, which the stream presents with the fixed BT.709 contract and the tone-map mark, like the D3D11
 provider. A device, upload or stage failure fails the stream (`NotifyError`), never an unprocessed
-frame; so does a frame whose size differs from the stream's. Not for zero-copy streams or frame
+frame; so does a frame whose size differs from the stream's. Not for frame
 grabbers. Logs: `Bale software stage: WxH NV12|P010 -> wxh NV12|P010`, `... active`, `... frames=N`
 every 240 frames, or `declined` (odd size, or an input the stage can't read). Media Foundation's own
 CPU copy of the frame goes away too (swscale writes the GPU staging texture directly).
