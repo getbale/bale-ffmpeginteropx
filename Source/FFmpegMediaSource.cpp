@@ -584,7 +584,6 @@ namespace winrt::FFmpegInteropX::implementation
         if (SUCCEEDED(hr))
         {
             m_pReader = std::shared_ptr<FFmpegReader>(new FFmpegReader(avFormatCtx, &sampleProviders, config.as<FFmpegInteropX::MediaSourceConfig>()));
-            m_pReader->ReportActualSeekStart = baleSeekActualStart > 0;
             if (m_pReader == nullptr)
             {
                 hr = E_OUTOFMEMORY;
@@ -2863,7 +2862,8 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_stream") { target = &baleAudioStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_ordinal") { target = &baleAudioOrdinal; minimum = 0; maximum = 65535; }
-        else if (key == "bale_seek_actual_start") { target = &baleSeekActualStart; minimum = 0; maximum = 1; }
+        // Retired experiment (bale.95): report the keyframe as the actual start; accepted and ignored.
+        else if (key == "bale_seek_actual_start") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_audio_switch_in_place") { target = &baleAudioSwitchInPlace; minimum = 0; maximum = 2; }
         else if (key == "bale_subtitle_sink") { target = &baleSubtitleSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_cc_sink") { target = &baleCcSink; minimum = 1; maximum = 999999999; }
@@ -3683,7 +3683,7 @@ namespace winrt::FFmpegInteropX::implementation
         auto hr = m_pReader->Seek(position, actualPosition, lastPosition, fastSeek, currentVideoStream, currentAudioStream, fastSeek && sessionlessFastSeek);
         av_log(nullptr, AV_LOG_INFO, "Bale seek: position=%lld after_switch=%d decision=%s%s%s ms=%.1f actual start=%lld (hr=0x%08X)\n",
             static_cast<long long>(position.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0,
-            fastSeek ? "fast seek" : (m_pReader->ReportActualSeekStart ? "normal seek, actual start reported" : "normal seek"),
+            fastSeek ? "fast seek" : "normal seek",
             why ? ", " : "", why ? why : "",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count(),
             static_cast<long long>(actualPosition.count() / 10000), static_cast<unsigned>(hr));

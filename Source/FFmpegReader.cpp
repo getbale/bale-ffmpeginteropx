@@ -168,24 +168,6 @@ HRESULT FFmpegReader::Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan
         {
             // Flush all active streams with buffers
             FlushCodecsAndBuffers();
-
-            if (ReportActualSeekStart)
-            {
-                // Media Foundation requires every first sample at or after the reported start
-                // (MediaStreamSourceStartingRequest::SetActualStartPosition); the seek lands on the
-                // keyframe before the target, so report the earliest next packet instead of the target.
-                auto start = position;
-                for (auto& selected : { videoStream, audioStream })
-                {
-                    TimeSpan timestamp{};
-                    TimeSpan duration{};
-                    if (selected && selected->GetNextPacketTimestamp(timestamp, duration) == S_OK && timestamp < start)
-                    {
-                        start = timestamp;
-                    }
-                }
-                actualPosition = start < TimeSpan::zero() ? TimeSpan::zero() : start;
-            }
         }
     }
 

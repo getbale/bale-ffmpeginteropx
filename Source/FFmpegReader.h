@@ -77,11 +77,6 @@ private:
     bool isLastSeekForward = false;
     // Fast seeks of the current Seek call may only land on a keyframe at or before the target.
     bool seekBackwardOnly = false;
-public:
-    // A normal (non-fast) seek reports where the streams really start: the earliest next packet of
-    // the video and audio stream when that is before the target. Off: the target, as upstream.
-    bool ReportActualSeekStart = false;
-private:
     TimeSpan lastSeekStart { 0 };
     TimeSpan lastSeekActual { 0 };
 };

@@ -399,9 +399,6 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: the same choice by ordinal: the N-th audio stream in demux order (0-based, counting
         // every AVMEDIA_TYPE_AUDIO stream, decodable or not). Used when bale_audio_stream is unset.
         int baleAudioOrdinal = -1;
-        // Bale: 1 = a normal seek reports the streams' real start (the keyframe), as Media Foundation
-        // requires; 0 = the requested position, as upstream.
-        int baleSeekActualStart = 0;
         // Bale: 1 = inactive audio tracks keep their newest packets (15 s) for bale_audio_switch_feed;
         // a Media Foundation track switch runs as upstream (reader flush and a normal seek).
         // 2 = experimental: also answer a Media Foundation audio switch in place (no reader seek, the
