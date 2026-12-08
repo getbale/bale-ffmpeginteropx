@@ -400,32 +400,19 @@ namespace winrt::FFmpegInteropX::implementation
         // every AVMEDIA_TYPE_AUDIO stream, decodable or not). Used when bale_audio_stream is unset.
         int baleAudioOrdinal = -1;
         // Bale: 1 = inactive audio tracks keep their newest packets (15 s) for bale_audio_switch_feed;
-        // a Media Foundation track switch runs as upstream (reader flush and a normal seek).
-        // 2 = experimental: also answer a Media Foundation audio switch in place (no reader seek, the
-        // Startings around it answered without one; loops on some titles, see bale/README.md).
-        // 0 = upstream.
+        // a Media Foundation track switch runs as upstream (reader flush and a normal seek), keeping
+        // the old track buffered. 0 = upstream.
         int baleAudioSwitchInPlace = 0;
-        // Starting requests still answered in place after an in-place switch (Media Foundation
-        // re-requests the start at the first audio sample's time).
-        int inPlaceStartsLeft = 0;
-        TimeSpan inPlaceLastPosition{};
-        // Set by the app (bale_audio_switch_next) just before it changes the audio selection: until
-        // the switch, Startings are answered in place (Media Foundation sends one right before it).
-        bool audioSwitchExpected = false;
-        std::chrono::steady_clock::time_point audioSwitchExpectedAt{};
         // Bale (bale_audio_switch_feed): the audio stream Media Foundation selected, when the track
         // feeding it was swapped inside the wrapper; null while they are the same.
         IMediaStreamDescriptor audioOutputDescriptor{ nullptr };
         bool IsAudioOutput(IMediaStreamDescriptor const& descriptor);
     public:
-        // Bale (bale_audio_switch_next): the app is about to switch the audio track. Thread-safe.
-        void ExpectAudioSwitch();
         // Bale (bale_audio_switch_feed): feed the selected audio stream from the audio track with this
         // ordinal. 0 = switched, 1 = not possible without a Media Foundation switch, -1 = error.
         int SwitchAudioFeed(int ordinal);
     private:
-        bool TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args);
-        HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek, const char* why);
+        HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek);
         int baleSubtitleSink = 0;
         // Bale: token of the app's in-band caption decoder (bale_gpu bale_cc_*, BaleCaptionSink.h);
         // video packets of H.264, HEVC and MPEG-2 streams are handed to it. 0 = off.

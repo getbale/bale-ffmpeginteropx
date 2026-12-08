@@ -2864,7 +2864,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_audio_ordinal") { target = &baleAudioOrdinal; minimum = 0; maximum = 65535; }
         // Retired experiment (bale.95): report the keyframe as the actual start; accepted and ignored.
         else if (key == "bale_seek_actual_start") { target = &retired; minimum = 0; maximum = 1; }
-        else if (key == "bale_audio_switch_in_place") { target = &baleAudioSwitchInPlace; minimum = 0; maximum = 2; }
+        else if (key == "bale_audio_switch_in_place") { target = &baleAudioSwitchInPlace; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_sink") { target = &baleSubtitleSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_cc_sink") { target = &baleCcSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_av1_decoder") { target = &baleAv1Decoder; minimum = 0; maximum = 1; }
@@ -3335,11 +3335,6 @@ namespace winrt::FFmpegInteropX::implementation
                 auto sample = currentAudioStream->GetNextSample();
                 CheckExtendDuration(sample);
                 if (baleSwitchAudioPending) BaleLogFirstSampleAfterSwitch(true, sample);
-                // Playback has moved on from an in-place switch: later Startings are real seeks again.
-                if (inPlaceStartsLeft > 0 && sample && sample.Timestamp() > inPlaceLastPosition + TimeSpan{ 20000000 })
-                {
-                    inPlaceStartsLeft = 0;
-                }
                 args.Request().Sample(sample);
             }
             else if (currentVideoStream && args.Request().StreamDescriptor() == currentVideoStream->StreamDescriptor())
@@ -3539,15 +3534,8 @@ namespace winrt::FFmpegInteropX::implementation
             return;
         }
 
-        if (baleAudioSwitchInPlace >= 2 && TrySwitchAudioInPlace(args))
-        {
-            return;
-        }
-
         AheadPauseScope aheadPause(this, true);
         baleSwitchStart = std::chrono::steady_clock::now();
-        audioSwitchExpected = false;
-        inPlaceStartsLeft = 0;
 
         try
         {
@@ -3622,33 +3610,6 @@ namespace winrt::FFmpegInteropX::implementation
                 static_cast<long long>(position.count() / 10000), static_cast<long long>(currentPosition.count() / 10000),
                 static_cast<long long>(lastPosition.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0, decision, ms);
         };
-        // A position far from where video is (a real user seek) is never answered in place.
-        bool nearVideo = !currentVideoStream ||
-            (position - currentVideoStream->LastSampleTimestamp < TimeSpan{ 100000000 } &&
-             currentVideoStream->LastSampleTimestamp - position < TimeSpan{ 100000000 });
-        if (baleAudioSwitchInPlace >= 2 && inPlaceStartsLeft > 0 && currentAudioStream && nearVideo)
-        {
-            // After an in-place audio switch: the new track starts at the position from its buffered
-            // packets; video carries on from where it is. No reader seek.
-            inPlaceStartsLeft--;
-            inPlaceLastPosition = position;
-            currentAudioStream->Flush(false);
-            currentAudioStream->SkipPacketsUntilTimestamp(position);
-            actualPosition = position;
-            logSeek("in place (after an audio switch)", 0.0);
-            return S_OK;
-        }
-        if (baleAudioSwitchInPlace >= 2 && audioSwitchExpected && currentAudioStream && nearVideo &&
-            std::chrono::steady_clock::now() - audioSwitchExpectedAt < std::chrono::seconds(5))
-        {
-            // The app announced an audio switch (bale_audio_switch_next): this is the Starting Media
-            // Foundation sends just before it. No reader seek; the switch follows.
-            currentAudioStream->Flush(false);
-            currentAudioStream->SkipPacketsUntilTimestamp(position);
-            actualPosition = position;
-            logSeek("in place (before an announced audio switch)", 0.0);
-            return S_OK;
-        }
         if (isSeekBeforeStreamSwitch)
         {
             logSeek("skipped (before a stream switch)", 0.0);
@@ -3662,15 +3623,12 @@ namespace winrt::FFmpegInteropX::implementation
         }
         else
         {
-            inPlaceStartsLeft = 0;
-            audioSwitchExpected = false;
-            return SeekReader(position, actualPosition, allowFastSeek, nullptr);
+            return SeekReader(position, actualPosition, allowFastSeek);
         }
     }
 
-    // The reader seek of Seek (fast or normal), with its diagnostics. why: a label for a seek that is
-    // not a Starting (e.g. a deferred one), or null.
-    HRESULT FFmpegMediaSource::SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek, const char* why)
+    // The reader seek of Seek (fast or normal), with its diagnostics.
+    HRESULT FFmpegMediaSource::SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek)
     {
         bool hasSession = PlaybackSession() != nullptr;
         bool sessionlessFastSeek = !hasSession && baleFastSeekWithoutSession > 0;
@@ -3681,10 +3639,9 @@ namespace winrt::FFmpegInteropX::implementation
         AheadPauseScope aheadPause(this, true);
         auto seekStart = std::chrono::steady_clock::now();
         auto hr = m_pReader->Seek(position, actualPosition, lastPosition, fastSeek, currentVideoStream, currentAudioStream, fastSeek && sessionlessFastSeek);
-        av_log(nullptr, AV_LOG_INFO, "Bale seek: position=%lld after_switch=%d decision=%s%s%s ms=%.1f actual start=%lld (hr=0x%08X)\n",
+        av_log(nullptr, AV_LOG_INFO, "Bale seek: position=%lld after_switch=%d decision=%s ms=%.1f actual start=%lld (hr=0x%08X)\n",
             static_cast<long long>(position.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0,
             fastSeek ? "fast seek" : "normal seek",
-            why ? ", " : "", why ? why : "",
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count(),
             static_cast<long long>(actualPosition.count() / 10000), static_cast<unsigned>(hr));
         if (fastSeek && sessionlessFastSeek && SUCCEEDED(hr))
@@ -3693,45 +3650,6 @@ namespace winrt::FFmpegInteropX::implementation
                 static_cast<long long>(position.count() / 10000), static_cast<long long>(actualPosition.count() / 10000));
         }
         return hr;
-    }
-
-    // Bale: an audio-only switch in place (bale_audio_switch_in_place): the old track becomes a
-    // buffering shadow, the new one takes over with its buffered packets. The reader keeps its
-    // position and video, its decoder and the decode-ahead queue are not touched. False when this
-    // isn't an audio-to-audio switch (the caller then switches as upstream). `mutex` is held.
-    bool FFmpegMediaSource::TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args)
-    {
-        if (!currentAudioStream || !IsAudioOutput(args.Request().OldStreamDescriptor())) return false;
-        std::shared_ptr<MediaSampleProvider> next;
-        for (auto& stream : audioStreams)
-        {
-            if (stream->StreamDescriptor() == args.Request().NewStreamDescriptor()) next = stream;
-        }
-        if (!next || next == currentAudioStream) return false;
-
-        AheadPauseScope aheadPause(this, false);
-        baleSwitchStart = std::chrono::steady_clock::now();
-        m_pReader->Stop();
-        auto previous = currentAudioStream;
-        audioOutputDescriptor = nullptr;
-        previous->Flush(false);
-        previous->DisableStream();
-        previous->SetShadow(true);
-        next->Flush(false);
-        auto buffered = next->packetBuffer->PacketCount();
-        next->EnableStream();
-        currentAudioStream = next;
-        currentAudioStreamInfo = next->AudioInfo();
-        // The Startings after the switch are answered in place.
-        audioSwitchExpected = false;
-        inPlaceStartsLeft = 3;
-        inPlaceLastPosition = previous->LastSampleTimestamp;
-        isFirstSeekAfterStreamSwitch = false;
-        baleSwitchAudioPending = true;
-        baleSwitchVideoPending = true;
-        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio stream switched in place (new track buffered packets=%zu, ms=%.1f)\n", buffered,
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - baleSwitchStart).count());
-        return true;
     }
 
     void FFmpegMediaSource::OnPositionChanged(MediaPlaybackSession const& sender, IInspectable const& args)
@@ -4057,36 +3975,6 @@ namespace winrt::FFmpegInteropX::implementation
             ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         return 0;
-    }
-
-    void FFmpegMediaSource::ExpectAudioSwitch()
-    {
-        std::lock_guard lock(mutex);
-        // Only the experimental in-place Media Foundation switch (2) uses the announcement.
-        if (isClosed || baleAudioSwitchInPlace < 2) return;
-        audioSwitchExpected = true;
-        audioSwitchExpectedAt = std::chrono::steady_clock::now();
-        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio switch announced by the app\n");
-    }
-}
-
-// Bale: plain C export (no WinRT API change). The app calls it right before it changes the audio
-// track selection (e.g. IMFMediaEngineEx::ApplyStreamSelections) of an FFmpegMediaSource opened with
-// bale_audio_switch_in_place=1, so the Starting that comes before the switch is answered without a
-// seek. source: the FFmpegMediaSource's default interface (IInspectable*). 0 = noted, -1 = not one.
-extern "C" __declspec(dllexport) int bale_audio_switch_next(void* source)
-{
-    if (!source) return -1;
-    try
-    {
-        winrt::FFmpegInteropX::FFmpegMediaSource media{ nullptr };
-        winrt::copy_from_abi(media, source);
-        winrt::get_self<winrt::FFmpegInteropX::implementation::FFmpegMediaSource>(media)->ExpectAudioSwitch();
-        return 0;
-    }
-    catch (...)
-    {
-        return -1;
     }
 }
 
