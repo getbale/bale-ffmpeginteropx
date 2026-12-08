@@ -599,6 +599,16 @@ namespace winrt::FFmpegInteropX::implementation
         const AVCodec* avVideoCodec;
         auto videoStreamIndex = av_find_best_stream(avFormatCtx, AVMEDIA_TYPE_VIDEO, -1, -1, &avVideoCodec, 0);
         auto audioStreamIndex = av_find_best_stream(avFormatCtx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+        // Bale: open with the app's chosen audio track (bale_audio_stream) when it names an audio
+        // stream, so no track switch is needed right after open; otherwise FFmpeg's best stream.
+        if (baleAudioStream >= 0)
+        {
+            bool usable = baleAudioStream < static_cast<int>(avFormatCtx->nb_streams) &&
+                avFormatCtx->streams[baleAudioStream]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
+            av_log(nullptr, AV_LOG_INFO, "Bale audio: open with stream %d %s (best stream %d)\n", baleAudioStream,
+                usable ? "as the default track" : "ignored, not an audio stream", audioStreamIndex);
+            if (usable) audioStreamIndex = baleAudioStream;
+        }
         auto subtitleStreamIndex = av_find_best_stream(avFormatCtx, AVMEDIA_TYPE_SUBTITLE, -1, -1, NULL, 0);
 
         attachedFileHelper = shared_ptr<AttachedFileHelper>(new AttachedFileHelper(config.as<winrt::FFmpegInteropX::MediaSourceConfig>()));
@@ -2810,6 +2820,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
+        else if (key == "bale_audio_stream") { target = &baleAudioStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_subtitle_sink") { target = &baleSubtitleSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_cc_sink") { target = &baleCcSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_av1_decoder") { target = &baleAv1Decoder; minimum = 0; maximum = 1; }

@@ -890,6 +890,16 @@ feature level the app partition gets, which is why FFmpeg's 12_0 device creation
 `tier=2`, `ffmpeg=0` (FFmpeg's d3d12va accepts a caller-created device). Playback (d3d11va) was
 unaffected: 0 missed frames on all four.
 
+## Audio track at open
+
+`bale_audio_stream=<AVStream index>` (bale.93; decimal 0..65535, unset = FFmpeg's best audio
+stream, as upstream) opens with that audio stream as the default track (first in the audio track
+list and the one Media Foundation starts with), so the app needn't switch tracks right after open.
+A switch at position 0 before playback starts loops on Starting requests (bale.92 diagnostics, Bale
+0.2.1011: `Bale seek: position=11 current=0` every ~70 ms, the clock never moves), which this
+avoids. An index that isn't an audio stream is ignored. Logs `Bale audio: open with stream N as the
+default track|ignored, not an audio stream (best stream N)`.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
