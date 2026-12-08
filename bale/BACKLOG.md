@@ -5,7 +5,7 @@ item when work is proposed, move it when its state changes, and drop "Done" entr
 older than a few releases (the commits and `README.md` keep the details). Every design item is sized
 against the console limits in `AGENTS.md` ("Design against the console's limits").
 
-Last updated: 2026-12-08 (wrapper 2.1.0-bale.96).
+Last updated: 2026-12-08 (wrapper 2.1.0-bale.97).
 
 ## Open: fork work
 
@@ -57,7 +57,8 @@ Last updated: 2026-12-08 (wrapper 2.1.0-bale.96).
 | bale.93 | `bale_audio_stream=<AVStream index>`: open with the app's chosen audio track as the default, so no switch at open |
 | bale.94 | `bale_audio_ordinal=N`: the same choice by the N-th audio stream in container order (Silo knows only ordinals); a chosen stream that doesn't open falls back to the first opened track with a warning |
 | bale.95 | `bale_seek_actual_start=1`: a normal seek reports the real start (earliest next packet) to SetActualStartPosition, as MF requires; suspected cause of the second Starting after a switch and the Starting loop at 0 (Bale research 2026-12-08). Console (Bale 0.2.1013): made it worse (MF re-requests the start at the first audio sample, loops at 0 and mid-play); keep off |
-| bale.96 | `bale_audio_switch_in_place=1`: inactive audio tracks keep 15 s of packets; an audio switch swaps providers without a reader stop, flush or seek; the Starting before it is deferred, the ones after it answered in place. Console check pending in Bale |
+| bale.96 | `bale_audio_switch_in_place=1`: inactive audio tracks keep 15 s of packets; an audio switch swaps providers without a reader stop, flush or seek; the Starting before it is deferred, the ones after it answered in place. Console (Bale 0.2.1014): failed; MF requested a sample before the switch, so the deferred seek ran (keyframe restart, shadow flushed), then Startings looped |
+| bale.97 | In-place switch announced by the app: C export `bale_audio_switch_next(void* source)` before ApplyStreamSelections; the position-based deferral is gone. Needs Bale to call it; console check pending |
 | (bale.60 check) | dav1d D3D11 GPU grain (`bale_film_grain_mode=3`) closed: on the console with Bale 0.1.791 and bale.84, 1080p60 10-bit AV1 grain clips: `mode=gpu-d3d11`, 0 missed frames, Device Portal CPU ≈12–14% steady vs ≈30–53% bursty with dav1d grain; GPU vs CPU grain on the same paused frame RMSE 0.73% (each vs grain off 1.24–1.32%), visually identical |
 | (Bale 0.2.805) | rav1g is the default AV1 decoder in release builds too (owner decision 2026-11-26; Bale commit 382d095 passes `bale_av1_decoder=1`); verified on the console (`AV1 open used rav1g`). No fork change. |
 | bale.82 | Native FFmpeg 9.1 (dav1d 1.5.5, no patches); upstream crash fixes #488/#489; opt-in `bale_d3d12va_probe`. Console regression passed (Bale 0.1.778: rav1g, HEVC 4K HDR/SDR, H.264, VP9, MPEG-2, 5 software routes, seeks, HLS; 0 missed frames). FFmpeg's pools unchanged (HEVC/H.264 20, VP9 12), so the +3 assumption holds |

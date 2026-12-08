@@ -32,7 +32,10 @@ something we can't meet.
 
 ## Stages
 
-1. **bale.96, in-place switch (shipped, opt-in `bale_audio_switch_in_place`).** No reader stop,
+1. **bale.96/97, in-place switch (shipped, opt-in `bale_audio_switch_in_place`).** bale.96 guessed
+   the pre-switch Starting from its position and deferred its seek; MF requested a sample first, so
+   the seek ran and the test failed (Bale 0.2.1014). bale.97: the app announces the switch with the
+   C export `bale_audio_switch_next`. No reader stop,
    flush or seek. Inactive audio tracks keep 15 s of packets. Startings around the switch are
    answered without a seek. Console test pending. It shows whether MF flushes the video it had
    queued: a freeze until video's next sample time means it does.
