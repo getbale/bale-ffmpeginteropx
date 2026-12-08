@@ -909,6 +909,21 @@ stream B)`. If the chosen stream can't be opened (no decoder), it isn't in the t
 first opened audio track plays as without a choice, and `Bale audio: chosen stream I did not open`
 is logged. Ordinals in the track list then shift: count from the container, not from AudioTracks.
 
+## Actual start after a normal seek
+
+`bale_seek_actual_start=1` (bale.95; unset = upstream) makes a normal (non-fast) seek report where
+the streams really start. Media Foundation requires every first sample at or after the position
+passed to `SetActualStartPosition`, but a normal seek lands on the keyframe before the target and
+upstream reports the target. Bale's bale.92 log shows the result on the engine path (no
+`MediaPlaybackSession`, so the session-based seek guards never apply): after a mid-play audio switch
+at 921.476 s the first samples come at 919.127 s and Media Foundation sends a second Starting
+about 1.1 s later; after a switch at open it sends Starting at 11 ms every ~70 ms for as long as
+the samples start at 0. With the key the reader reports the earliest next packet of the video and
+audio stream (when that is before the target), so the start and the first samples agree.
+Consequence: playback resumes from the keyframe, so after a mid-play switch the last GOP plays
+again instead of pausing. Fast seeks are unchanged (they already report the keyframe). Log:
+`Bale seek: actual start=N (hr=..)` after every reader seek.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a

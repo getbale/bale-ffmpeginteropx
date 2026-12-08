@@ -584,6 +584,7 @@ namespace winrt::FFmpegInteropX::implementation
         if (SUCCEEDED(hr))
         {
             m_pReader = std::shared_ptr<FFmpegReader>(new FFmpegReader(avFormatCtx, &sampleProviders, config.as<FFmpegInteropX::MediaSourceConfig>()));
+            m_pReader->ReportActualSeekStart = baleSeekActualStart > 0;
             if (m_pReader == nullptr)
             {
                 hr = E_OUTOFMEMORY;
@@ -2847,6 +2848,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_stream") { target = &baleAudioStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_ordinal") { target = &baleAudioOrdinal; minimum = 0; maximum = 65535; }
+        else if (key == "bale_seek_actual_start") { target = &baleSeekActualStart; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_sink") { target = &baleSubtitleSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_cc_sink") { target = &baleCcSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_av1_decoder") { target = &baleAv1Decoder; minimum = 0; maximum = 1; }
@@ -3611,8 +3613,10 @@ namespace winrt::FFmpegInteropX::implementation
                 AheadPauseScope aheadPause(this, true);
                 auto seekStart = std::chrono::steady_clock::now();
                 auto hr = m_pReader->Seek(position, actualPosition, lastPosition, fastSeek, currentVideoStream, currentAudioStream, fastSeek && sessionlessFastSeek);
-                logSeek(fastSeek ? "fast seek" : "normal seek",
+                logSeek(fastSeek ? "fast seek" : (m_pReader->ReportActualSeekStart ? "normal seek, actual start reported" : "normal seek"),
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count());
+                av_log(nullptr, AV_LOG_INFO, "Bale seek: actual start=%lld (hr=0x%08X)\n",
+                    static_cast<long long>(actualPosition.count() / 10000), static_cast<unsigned>(hr));
                 if (fastSeek && sessionlessFastSeek && SUCCEEDED(hr))
                 {
                     av_log(nullptr, AV_LOG_INFO, "Bale seek: sessionless fast seek target=%lld landed=%lld ms\n",
