@@ -892,112 +892,57 @@ unaffected: 0 missed frames on all four.
 
 ## Audio track at open
 
-`bale_audio_stream=<AVStream index>` (bale.93; decimal 0..65535, unset = FFmpeg's best audio
-stream, as upstream) opens with that audio stream as the default track (first in the audio track
-list and the one Media Foundation starts with), so the app needn't switch tracks right after open.
-A switch at position 0 before playback starts loops on Starting requests (bale.92 diagnostics, Bale
+`bale_audio_ordinal=<N>` (bale.94; decimal 0..65535, unset = FFmpeg's best audio stream, as
+upstream) opens with the N-th audio stream (0-based) as the default track: first in the audio track
+list and the one Media Foundation starts with, so the app needn't switch tracks right after open. A
+switch at position 0 before playback starts loops on Starting requests (bale.92 diagnostics, Bale
 0.2.1011: `Bale seek: position=11 current=0` every ~70 ms, the clock never moves), which this
-avoids. An index that isn't an audio stream is ignored. Logs `Bale audio: open with stream N as the
-default track|ignored, not an audio stream (best stream N)`.
+avoids. The ordinal counts every `AVMEDIA_TYPE_AUDIO` stream in `AVFormatContext` order, also one
+the wrapper can't open. Out of range is ignored (`Bale audio: open with audio ordinal N ignored, out
+of range; audio streams: M`); otherwise `... as the default track: stream I (best stream B)`. If the
+chosen stream can't be opened (no decoder), it isn't in the track list, the first opened audio track
+plays as without a choice, and `Bale audio: chosen stream I did not open` is logged. Ordinals in the
+track list then shift: count from the container, not from AudioTracks.
 
-`bale_audio_ordinal=<N>` (bale.94; 0..65535) chooses the same way by ordinal, for apps that know
-tracks only in demux order: the N-th audio stream (0-based), counting every `AVMEDIA_TYPE_AUDIO`
-stream in `AVFormatContext` order, also one the wrapper can't open. It applies when
-`bale_audio_stream` is unset. Out of range is ignored (`Bale audio: open with audio ordinal N
-ignored, out of range; audio streams: M`); otherwise `... as the default track: stream I (best
-stream B)`. If the chosen stream can't be opened (no decoder), it isn't in the track list, the
-first opened audio track plays as without a choice, and `Bale audio: chosen stream I did not open`
-is logged. Ordinals in the track list then shift: count from the container, not from AudioTracks.
+## Audio track switch
 
-## Actual start after a normal seek
-
-`bale_seek_actual_start=1` (bale.95; unset = upstream) makes a normal (non-fast) seek report where
-the streams really start. Media Foundation requires every first sample at or after the position
-passed to `SetActualStartPosition`, but a normal seek lands on the keyframe before the target and
-upstream reports the target. Bale's bale.92 log shows the result on the engine path (no
-`MediaPlaybackSession`, so the session-based seek guards never apply): after a mid-play audio switch
-at 921.476 s the first samples come at 919.127 s and Media Foundation sends a second Starting
-about 1.1 s later; after a switch at open it sends Starting at 11 ms every ~70 ms for as long as
-the samples start at 0. With the key the reader reports the earliest next packet of the video and
-audio stream (when that is before the target), so the start and the first samples agree.
-Consequence: playback resumes from the keyframe, so after a mid-play switch the last GOP plays
-again instead of pausing. Fast seeks are unchanged (they already report the keyframe). Log:
-`Bale seek: actual start=N (hr=..)` after every reader seek.
-
-## In-place audio track switch
-
-`bale_audio_switch_in_place=1` (bale.96, revised in bale.97; unset = upstream) switches audio tracks
-without a seek. Upstream stops the reader and flushes every stream on SwitchStreamsRequested
-(decoded-ahead video too), and the next Starting does a normal seek back to the keyframe; on Bale's
-engine path (no `MediaPlaybackSession`) the Starting just before the switch seeks as well.
-
-With the key:
-- Inactive audio tracks stay demuxed and keep their newest 15 s of packets
-  (`MediaSampleProvider::SetShadow`, trimmed per packet; ~1 MB per EAC3 track, a few MB for
-  TrueHD, against the 3328 MiB app budget). A real seek flushes them like every other stream.
-- The app calls the C export `int bale_audio_switch_next(void* source)` (the FFmpegMediaSource's
-  default interface; 0 = noted) right before it changes the audio selection. Until the switch (at
-  most 5 s), a Starting within 10 s of video is answered without a reader seek: the current audio
-  skips its buffered packets to the position, the actual start is the position.
-- An audio-to-audio switch flushes only the two audio decoders: the old track becomes a buffering
-  shadow, the new one takes over with its buffered packets. The reader keeps its position; video,
-  its decoder and the decode-ahead queue are untouched.
-- Up to three Startings after an in-place switch (within 10 s of video, until audio has played 2 s
-  past them) are answered the same way. Anything else is a normal seek.
-
-bale.96 guessed the pre-switch Starting from the position instead (a Starting near the last audio
-sample was deferred to the next sample request). On the console (Bale 0.2.1014) Media Foundation
-requested a sample before the switch, so the deferred seek ran, video went back to the keyframe and
-the shadow buffer was flushed (0–8 packets at the switch); Startings then looped. bale.97 replaces
-the guess with the app's announcement.
-
-Since bale.100 this Media Foundation in-place path needs `bale_audio_switch_in_place=2`
-(experimental). At `1` the key only keeps the shadow buffers for `bale_audio_switch_feed`, and a
-Media Foundation switch (a feed switch declined for different formats) runs as upstream, with the old
-track kept as a shadow. Why: on the console (Bale fde0ac07, a title with E-AC-3, AC-3 and 7.1
-tracks) the in-place path sounded less seamless than upstream, and one AC-3/E-AC-3 switch looped
-again (3 in-place Startings, then a normal seek to the same actual start every ~180 ms for over
-50 s); upstream converged in 1-2 s every time in A/B. `bale_audio_switch_next` is ignored at `1`.
-Console (Bale 0.2.1020, 2026-12-08, six mid-play switches): both same-format switches were feed
-switches with no buffering; the four mixed-format ones (E-AC-3/AC-3, 5.1/7.1) ran upstream and
-settled with at most ~1 s of buffering and no Starting loop. A second run (E-AC-3 to AC-3 and AC-3 to
-another E-AC-3 through Media Foundation, then two feed switches between the E-AC-3 tracks) showed the
-track kept as a shadow across Media Foundation switches feeding a later switch with no buffering.
-Bale (0.2.1021) sets `bale_audio_switch_in_place=1` on every direct-play open by default and calls
-`bale_audio_switch_feed` off the UI thread (it takes the source mutex). Also seen there: two DTS 5.1
-tracks (decoded to float) feed-switch; DTS 7.1 (PCM16) to TrueHD 7.1 (PCM32), FLAC and AC-3 decline
-and switch through Media Foundation.
-
-Logs: `Bale switch: in-place audio switching on (N inactive audio tracks buffered, 15 s)`, `Bale
-switch: audio switch announced by the app`, `Bale switch: audio stream switched in place (new track
-buffered packets=N, ms=)`, `Bale seek: ... decision=in place (before an announced audio switch)|in
-place (after an audio switch)`. Design and next stages: `bale/design-seamless-audio-switch.md`.
-
-## Audio track switch without a Media Foundation switch
+`bale_audio_switch_in_place=1` (decimal 0..1, unset = upstream) keeps every inactive audio track
+demuxed with its newest 15 s of packets (`MediaSampleProvider::SetShadow`, trimmed per packet; ~1 MB
+per E-AC-3 track, a few MB for TrueHD, against the 3328 MiB app budget; a real seek flushes them like
+every other stream). Logs `Bale switch: in-place audio switching on (N inactive audio tracks
+buffered, 15 s)`.
 
 `int bale_audio_switch_feed(void* source, int ordinal)` (bale.99; C export, no WinRT API change;
-needs `bale_audio_switch_in_place=1`) switches the audio track inside the wrapper: Media Foundation
-keeps its selected audio stream and decoder, and the wrapper feeds that stream from the audio track
-with this ordinal (0-based, every audio stream in container order, as `bale_audio_ordinal`),
-continuing right after the last sample it handed over (the new track's buffered packets up to that
-time are dropped; its first sample is marked discontinuous). No Starting, no seek, no pipeline
-restart. Returns 0 = switched, 1 = not possible (the app then switches through Media Foundation as
-before), -1 = error. Not possible when the two tracks deliver different formats to Media Foundation
-(subtype, sample rate, channels, bits): its decoder is kept, so it only fits a track of the same
-format, e.g. two E-AC-3 5.1 language tracks (the Dolby passthrough keeps Atmos per frame). `source`
-is the FFmpegMediaSource's default interface. Logs `Bale switch: audio feed switched to ordinal N
-(stream I) after T, no Media Foundation switch (buffered packets=, dropped=, ms=)` or `... not
-possible: formats differ (subtype Hz ch bit -> subtype Hz ch bit)`.
+needs the key) then switches the audio track inside the wrapper: Media Foundation keeps its selected
+audio stream and decoder, and the wrapper feeds that stream from the audio track with this ordinal
+(as `bale_audio_ordinal`), continuing right after the last sample it handed over (the new track's
+buffered packets up to that time are dropped; its first sample is marked discontinuous). No
+Starting, no seek, no pipeline restart; about 1 ms under the source lock, so call it off the UI
+thread. `source` is the FFmpegMediaSource's default interface. Returns 0 = switched, 1 = not
+possible, -1 = error. Not possible when the two tracks deliver different formats to Media
+Foundation (subtype, sample rate, channels, bits), since its decoder is kept: e.g. two E-AC-3 5.1
+language tracks fit (the Dolby passthrough keeps Atmos per frame), E-AC-3 and AC-3 don't. On 1 the
+app switches through Media Foundation; with the key that switch runs as upstream (reader stop, flush
+of every stream, a normal seek), and the old track stays buffered for a later feed switch. Logs
+`Bale switch: audio feed switched to ordinal N (stream I) after T, no Media Foundation switch
+(buffered packets=, dropped=, ms=)` or `... not possible: formats differ (subtype Hz ch bit ->
+subtype Hz ch bit)`.
 
-Why: bale.98 (Bale 0.2.1017, `Bale sample:` lines) showed both streams handing over samples within
-milliseconds of every Starting, with no nulls, yet a track switch through Media Foundation stalls
-1.3 s (upstream path, 3 Startings) to 2 s (in-place path, 6 Startings while it lines video and audio
-up). The stall is Media Foundation's own restart, which no source-side handling of the Startings
-removes; avoiding the Media Foundation switch does.
+Why not handle the Media Foundation switch itself: every Starting around it is a seek, and bale.98's
+diagnostics showed the source handing over audio and video within milliseconds of each, with no
+nulls, yet the switch paused 1.3 s (upstream) to 2 s. The pause is Media Foundation's own restart
+after `ApplyStreamSelections`. The experiments that answered those Startings differently (bale.95
+`bale_seek_actual_start`, bale.96's deferred seek, bale.97's announced in-place switch with
+`bale_audio_switch_next`) paused longer or looped and were removed in bale.101;
+`bale_seek_actual_start` and bale.93's `bale_audio_stream` (track by AVStream index) are still
+accepted and ignored. History and the remaining options: `bale/design-seamless-audio-switch.md`.
 
-Console (Bale 0.2.1019, two E-AC-3 5.1 language tracks, as Bale reported, 2026-12-08): both
-directions mid-play stayed `playing` with no buffering in 0.5 s samples; `buffered packets` was 0-3
-(the reader's read-ahead past the continue point; the next packets are read on demand).
+Console (Bale 0.2.1019-0.2.1021, 2026-12-08): feed switches between two E-AC-3 5.1 tracks and between
+two DTS 5.1 tracks stayed `playing` with no buffering in 0.5 s samples, also after two Media
+Foundation switches (the kept buffer); `buffered packets` was 0-3 (the reader's read-ahead past the
+continue point; the next packets are read on demand). Declined switches (E-AC-3/AC-3, 5.1/7.1, DTS
+7.1 PCM16 to TrueHD 7.1 PCM32, FLAC) converged with at most ~1 s of buffering and no Starting loop.
+Bale sets the key on every direct-play open by default since 0.2.1021.
 
 ## In-band caption packet tap
 
