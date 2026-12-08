@@ -411,11 +411,12 @@ namespace winrt::FFmpegInteropX::implementation
         // re-requests the start at the first audio sample's time).
         int inPlaceStartsLeft = 0;
         TimeSpan inPlaceLastPosition{};
-        // A Starting near the playback position, deferred: done at the next sample request unless an
-        // audio switch comes first (Media Foundation sends one just before a track switch).
-        bool deferredSeekPending = false;
-        TimeSpan deferredSeekPosition{};
-        bool deferredSeekAllowFast = true;
+        // Set by the app (bale_audio_switch_next) just before it changes the audio selection: until
+        // the switch, Startings are answered in place (Media Foundation sends one right before it).
+        bool audioSwitchExpected = false;
+        std::chrono::steady_clock::time_point audioSwitchExpectedAt{};
+        // Bale (bale_audio_switch_next): the app is about to switch the audio track. Thread-safe.
+        void ExpectAudioSwitch();
         bool TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args);
         HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek, const char* why);
         int baleSubtitleSink = 0;

@@ -3326,13 +3326,6 @@ namespace winrt::FFmpegInteropX::implementation
             {
                 return;
             }
-            if (deferredSeekPending)
-            {
-                // No audio switch came after the Starting: do its seek now.
-                deferredSeekPending = false;
-                TimeSpan actual{};
-                SeekReader(deferredSeekPosition, actual, deferredSeekAllowFast, "deferred");
-            }
             if (config->General().ReadAheadBufferEnabled())
             {
                 m_pReader->Start();
@@ -3553,7 +3546,7 @@ namespace winrt::FFmpegInteropX::implementation
 
         AheadPauseScope aheadPause(this, true);
         baleSwitchStart = std::chrono::steady_clock::now();
-        deferredSeekPending = false;
+        audioSwitchExpected = false;
         inPlaceStartsLeft = 0;
 
         try
@@ -3635,24 +3628,21 @@ namespace winrt::FFmpegInteropX::implementation
             // packets; video carries on from where it is. No reader seek.
             inPlaceStartsLeft--;
             inPlaceLastPosition = position;
-            deferredSeekPending = false;
             currentAudioStream->Flush(false);
             currentAudioStream->SkipPacketsUntilTimestamp(position);
             actualPosition = position;
             logSeek("in place (after an audio switch)", 0.0);
             return S_OK;
         }
-        if (baleAudioSwitchInPlace > 0 && !isFirstSeek && currentAudioStream &&
-            position <= currentAudioStream->LastSampleTimestamp + TimeSpan{ 5000000 } &&
-            position >= currentAudioStream->LastSampleTimestamp - TimeSpan{ 50000000 })
+        if (baleAudioSwitchInPlace > 0 && audioSwitchExpected && currentAudioStream && nearVideo &&
+            std::chrono::steady_clock::now() - audioSwitchExpectedAt < std::chrono::seconds(5))
         {
-            // Near the playback position: Media Foundation sends this just before a track switch.
-            // Defer the seek to the next sample request; an audio switch before it cancels it.
-            deferredSeekPending = true;
-            deferredSeekPosition = position;
-            deferredSeekAllowFast = allowFastSeek;
+            // The app announced an audio switch (bale_audio_switch_next): this is the Starting Media
+            // Foundation sends just before it. No reader seek; the switch follows.
+            currentAudioStream->Flush(false);
+            currentAudioStream->SkipPacketsUntilTimestamp(position);
             actualPosition = position;
-            logSeek("deferred (near the playback position)", 0.0);
+            logSeek("in place (before an announced audio switch)", 0.0);
             return S_OK;
         }
         if (isSeekBeforeStreamSwitch)
@@ -3668,8 +3658,8 @@ namespace winrt::FFmpegInteropX::implementation
         }
         else
         {
-            deferredSeekPending = false;
             inPlaceStartsLeft = 0;
+            audioSwitchExpected = false;
             return SeekReader(position, actualPosition, allowFastSeek, nullptr);
         }
     }
@@ -3727,9 +3717,8 @@ namespace winrt::FFmpegInteropX::implementation
         next->EnableStream();
         currentAudioStream = next;
         currentAudioStreamInfo = next->AudioInfo();
-        // The Starting just before the switch (deferred) is not needed; the ones after it are
-        // answered in place.
-        deferredSeekPending = false;
+        // The Startings after the switch are answered in place.
+        audioSwitchExpected = false;
         inPlaceStartsLeft = 3;
         inPlaceLastPosition = previous->LastSampleTimestamp;
         isFirstSeekAfterStreamSwitch = false;
@@ -3974,6 +3963,38 @@ static int BaleRav1gPrewarm(uint32_t prepare)
         return -1;
     }
     return 0;
+}
+
+namespace winrt::FFmpegInteropX::implementation
+{
+    void FFmpegMediaSource::ExpectAudioSwitch()
+    {
+        std::lock_guard lock(mutex);
+        if (isClosed || baleAudioSwitchInPlace <= 0) return;
+        audioSwitchExpected = true;
+        audioSwitchExpectedAt = std::chrono::steady_clock::now();
+        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio switch announced by the app\n");
+    }
+}
+
+// Bale: plain C export (no WinRT API change). The app calls it right before it changes the audio
+// track selection (e.g. IMFMediaEngineEx::ApplyStreamSelections) of an FFmpegMediaSource opened with
+// bale_audio_switch_in_place=1, so the Starting that comes before the switch is answered without a
+// seek. source: the FFmpegMediaSource's default interface (IInspectable*). 0 = noted, -1 = not one.
+extern "C" __declspec(dllexport) int bale_audio_switch_next(void* source)
+{
+    if (!source) return -1;
+    try
+    {
+        winrt::FFmpegInteropX::FFmpegMediaSource media{ nullptr };
+        winrt::copy_from_abi(media, source);
+        winrt::get_self<winrt::FFmpegInteropX::implementation::FFmpegMediaSource>(media)->ExpectAudioSwitch();
+        return 0;
+    }
+    catch (...)
+    {
+        return -1;
+    }
 }
 
 extern "C" __declspec(dllexport) int bale_rav1g_prewarm(void)
