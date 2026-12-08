@@ -3,6 +3,7 @@
 #include "pch.h"
 #include <thread>
 #include <condition_variable>
+#include <chrono>
 #include "MediaSampleProvider.h"
 #include "SubtitleProvider.h"
 #include "AttachedFileHelper.h"
@@ -487,6 +488,11 @@ namespace winrt::FFmpegInteropX::implementation
 
         bool isFirstSeek;
         bool isFirstSeekAfterStreamSwitch = false;
+        // Bale diagnostics: a stream switch and the first audio/video sample handed over after it.
+        std::chrono::steady_clock::time_point baleSwitchStart{};
+        bool baleSwitchAudioPending = false;
+        bool baleSwitchVideoPending = false;
+        void BaleLogFirstSampleAfterSwitch(bool audio, MediaStreamSample const& sample);
 
         int lastDurationExtension = 0;
 

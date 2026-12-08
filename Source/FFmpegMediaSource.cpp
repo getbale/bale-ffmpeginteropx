@@ -3279,6 +3279,7 @@ namespace winrt::FFmpegInteropX::implementation
             {
                 auto sample = currentAudioStream->GetNextSample();
                 CheckExtendDuration(sample);
+                if (baleSwitchAudioPending) BaleLogFirstSampleAfterSwitch(true, sample);
                 args.Request().Sample(sample);
             }
             else if (currentVideoStream && args.Request().StreamDescriptor() == currentVideoStream->StreamDescriptor())
@@ -3294,6 +3295,7 @@ namespace winrt::FFmpegInteropX::implementation
                     return;
                 }
                 CheckExtendDuration(sample);
+                if (baleSwitchVideoPending) BaleLogFirstSampleAfterSwitch(false, sample);
                 args.Request().Sample(sample);
                 // Count actual MSS handoffs, not samples merely prepared by decode-ahead.
                 if (baleD3d11Upload > 0 && uploadSamplesIssued < 3 && sample)
@@ -3323,6 +3325,16 @@ namespace winrt::FFmpegInteropX::implementation
             if (baleD3d11Upload > 0) av_log(nullptr, AV_LOG_WARNING, "Bale D3D11 upload OnSampleRequested failed (hr=0x%08X).\n", static_cast<unsigned>(winrt::to_hresult()));
             DebugMessage(L"Exception in OnSampleRequested()!");
         }
+    }
+
+    // Bale diagnostics: when the first audio and video sample after a stream switch were handed to
+    // Media Foundation, and at which position (ms).
+    void FFmpegMediaSource::BaleLogFirstSampleAfterSwitch(bool audio, MediaStreamSample const& sample)
+    {
+        (audio ? baleSwitchAudioPending : baleSwitchVideoPending) = false;
+        av_log(nullptr, AV_LOG_INFO, "Bale switch: first %s sample after the switch: ms=%.1f position=%lld\n", audio ? "audio" : "video",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - baleSwitchStart).count(),
+            sample ? static_cast<long long>(sample.Timestamp().count() / 10000) : -1LL);
     }
 
     void FFmpegMediaSource::CheckExtendDuration(MediaStreamSample sample)
@@ -3468,9 +3480,11 @@ namespace winrt::FFmpegInteropX::implementation
         }
 
         AheadPauseScope aheadPause(this, true);
+        baleSwitchStart = std::chrono::steady_clock::now();
 
         try
         {
+            bool audioSwitch = currentAudioStream && args.Request().OldStreamDescriptor() == currentAudioStream->StreamDescriptor();
             m_pReader->Stop();
             m_pReader->Flush();
 
@@ -3507,6 +3521,12 @@ namespace winrt::FFmpegInteropX::implementation
             }
 
             isFirstSeekAfterStreamSwitch = config->General().FastSeekSmartStreamSwitching();
+            baleSwitchAudioPending = true;
+            baleSwitchVideoPending = true;
+            av_log(nullptr, AV_LOG_INFO, "Bale switch: %s stream switched; reader stopped and every stream flushed (ms=%.1f, next seek %s)\n",
+                audioSwitch ? "audio" : "video",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - baleSwitchStart).count(),
+                isFirstSeekAfterStreamSwitch ? "normal" : "as requested");
         }
         catch (...)
         {
@@ -3527,13 +3547,22 @@ namespace winrt::FFmpegInteropX::implementation
         bool isSeekBeforeStreamSwitch = hasSession && allowFastSeek && config->General().FastSeekSmartStreamSwitching() && !isFirstSeekAfterStreamSwitch && diffCurrent.count() > 0 && diffCurrent.count() < 5000000 && diffLast.count() > 0 && diffLast.count() < 10000000;
 
         bool fastSeek = allowFastSeek && config->General().FastSeek() && currentVideoStream && (hasSession || sessionlessFastSeek) && !isFirstSeekAfterStreamSwitch;
+        // Bale diagnostics: how each Starting position is handled (positions in ms).
+        auto logSeek = [&](const char* decision, double ms)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale seek: position=%lld current=%lld last=%lld after_switch=%d decision=%s ms=%.1f\n",
+                static_cast<long long>(position.count() / 10000), static_cast<long long>(currentPosition.count() / 10000),
+                static_cast<long long>(lastPosition.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0, decision, ms);
+        };
         if (isSeekBeforeStreamSwitch)
         {
+            logSeek("skipped (before a stream switch)", 0.0);
             return S_OK;
         }
         else if (position == currentPosition && position == lastPosition && position == lastSeek && !isFirstSeekAfterStreamSwitch && position.count() > 0)
         {
             DebugMessage(L"Skipping double seek request.\n");
+            logSeek("skipped (double)", 0.0);
             return S_OK;
         }
         else
@@ -3543,7 +3572,10 @@ namespace winrt::FFmpegInteropX::implementation
                 // Bale: decoded-ahead samples predate the seek. Callers hold `mutex`; pause clears
                 // the queue and waits for the worker to finish its current sample.
                 AheadPauseScope aheadPause(this, true);
+                auto seekStart = std::chrono::steady_clock::now();
                 auto hr = m_pReader->Seek(position, actualPosition, lastPosition, fastSeek, currentVideoStream, currentAudioStream, fastSeek && sessionlessFastSeek);
+                logSeek(fastSeek ? "fast seek" : "normal seek",
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count());
                 if (fastSeek && sessionlessFastSeek && SUCCEEDED(hr))
                 {
                     av_log(nullptr, AV_LOG_INFO, "Bale seek: sessionless fast seek target=%lld landed=%lld ms\n",
