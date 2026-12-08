@@ -5,7 +5,7 @@ item when work is proposed, move it when its state changes, and drop "Done" entr
 older than a few releases (the commits and `README.md` keep the details). Every design item is sized
 against the console limits in `AGENTS.md` ("Design against the console's limits").
 
-Last updated: 2026-12-08 (wrapper 2.1.0-bale.93).
+Last updated: 2026-12-08 (wrapper 2.1.0-bale.94).
 
 ## Open: fork work
 
@@ -55,6 +55,7 @@ Last updated: 2026-12-08 (wrapper 2.1.0-bale.93).
 | bale.91 | Native FFmpeg 9.1 patch set p2 (`av_bale_heap_bytes`, FFmpeg heap total for Bale's memory split; owner's request 2026-12-01); fork NOTICE at the nupkg root (Bale takes `$(PkgFFmpegInteropX_UWP_Lib)\NOTICE`); getbale repository paths ; native p2 published (run 46621544303) and pinned in Bale with bale.91 (Bale 4e7efa8, CI green) |
 | bale.92 | Diagnostics for the audio-track switch pause (Bale, owner report 2026-12-08): `Bale switch:` (switch, first audio/video sample after it) and `Bale seek:` (decision and time of every Starting position). Console (Bale 0.2.1011): mid-play switch = normal seek back to the key frame (2.35 s of decode) plus a second Starting ~1.1 s later; a switch at position 0 before play loops on Starting at 11 ms (621 times in 45 s) |
 | bale.93 | `bale_audio_stream=<AVStream index>`: open with the app's chosen audio track as the default, so no switch at open |
+| bale.94 | `bale_audio_ordinal=N`: the same choice by the N-th audio stream in container order (Silo knows only ordinals); a chosen stream that doesn't open falls back to the first opened track with a warning |
 | (bale.60 check) | dav1d D3D11 GPU grain (`bale_film_grain_mode=3`) closed: on the console with Bale 0.1.791 and bale.84, 1080p60 10-bit AV1 grain clips: `mode=gpu-d3d11`, 0 missed frames, Device Portal CPU ≈12–14% steady vs ≈30–53% bursty with dav1d grain; GPU vs CPU grain on the same paused frame RMSE 0.73% (each vs grain off 1.24–1.32%), visually identical |
 | (Bale 0.2.805) | rav1g is the default AV1 decoder in release builds too (owner decision 2026-11-26; Bale commit 382d095 passes `bale_av1_decoder=1`); verified on the console (`AV1 open used rav1g`). No fork change. |
 | bale.82 | Native FFmpeg 9.1 (dav1d 1.5.5, no patches); upstream crash fixes #488/#489; opt-in `bale_d3d12va_probe`. Console regression passed (Bale 0.1.778: rav1g, HEVC 4K HDR/SDR, H.264, VP9, MPEG-2, 5 software routes, seeks, HLS; 0 missed frames). FFmpeg's pools unchanged (HEVC/H.264 20, VP9 12), so the +3 assumption holds |
