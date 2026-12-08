@@ -600,19 +600,11 @@ namespace winrt::FFmpegInteropX::implementation
         auto videoStreamIndex = av_find_best_stream(avFormatCtx, AVMEDIA_TYPE_VIDEO, -1, -1, &avVideoCodec, 0);
         auto audioStreamIndex = av_find_best_stream(avFormatCtx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
         // Bale: open with the app's chosen audio track when it names an audio stream, so no track
-        // switch is needed right after open; otherwise FFmpeg's best stream. bale_audio_stream is an
-        // AVStream index; bale_audio_ordinal counts the audio streams in demux order (every
-        // AVMEDIA_TYPE_AUDIO stream, also one that turns out not to open).
+        // switch is needed right after open; otherwise FFmpeg's best stream. bale_audio_ordinal counts
+        // the audio streams in demux order (every AVMEDIA_TYPE_AUDIO stream, also one that turns out
+        // not to open).
         int baleChosenAudio = -1;
-        if (baleAudioStream >= 0)
-        {
-            bool usable = baleAudioStream < static_cast<int>(avFormatCtx->nb_streams) &&
-                avFormatCtx->streams[baleAudioStream]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
-            av_log(nullptr, AV_LOG_INFO, "Bale audio: open with stream %d %s (best stream %d)\n", baleAudioStream,
-                usable ? "as the default track" : "ignored, not an audio stream", audioStreamIndex);
-            if (usable) baleChosenAudio = baleAudioStream;
-        }
-        else if (baleAudioOrdinal >= 0)
+        if (baleAudioOrdinal >= 0)
         {
             int ordinal = 0;
             for (int index = 0; index < static_cast<int>(avFormatCtx->nb_streams); index++)
@@ -2860,7 +2852,8 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
-        else if (key == "bale_audio_stream") { target = &baleAudioStream; minimum = 0; maximum = 65535; }
+        // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
+        else if (key == "bale_audio_stream") { target = &retired; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_ordinal") { target = &baleAudioOrdinal; minimum = 0; maximum = 65535; }
         // Retired experiment (bale.95): report the keyframe as the actual start; accepted and ignored.
         else if (key == "bale_seek_actual_start") { target = &retired; minimum = 0; maximum = 1; }

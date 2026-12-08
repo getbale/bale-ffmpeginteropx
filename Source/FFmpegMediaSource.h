@@ -393,11 +393,9 @@ namespace winrt::FFmpegInteropX::implementation
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.
         int baleSubtitleStream = -1;
-        // Bale: the audio stream (AVStream index) to open as the default track instead of FFmpeg's
-        // best stream, so the app need not switch tracks right after open. -1 = FFmpeg's choice.
-        int baleAudioStream = -1;
-        // Bale: the same choice by ordinal: the N-th audio stream in demux order (0-based, counting
-        // every AVMEDIA_TYPE_AUDIO stream, decodable or not). Used when bale_audio_stream is unset.
+        // Bale: the audio track to open as the default instead of FFmpeg's best stream, so the app
+        // need not switch tracks right after open: the N-th audio stream in demux order (0-based,
+        // counting every AVMEDIA_TYPE_AUDIO stream, decodable or not). -1 = FFmpeg's choice.
         int baleAudioOrdinal = -1;
         // Bale: 1 = inactive audio tracks keep their newest packets (15 s) for bale_audio_switch_feed;
         // a Media Foundation track switch runs as upstream (reader flush and a normal seek), keeping
