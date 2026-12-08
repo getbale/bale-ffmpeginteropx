@@ -3336,7 +3336,7 @@ namespace winrt::FFmpegInteropX::implementation
             {
                 m_pReader->Start();
             }
-            if (currentAudioStream && args.Request().StreamDescriptor() == currentAudioStream->StreamDescriptor())
+            if (currentAudioStream && IsAudioOutput(args.Request().StreamDescriptor()))
             {
                 auto sample = currentAudioStream->GetNextSample();
                 CheckExtendDuration(sample);
@@ -3570,12 +3570,14 @@ namespace winrt::FFmpegInteropX::implementation
 
         try
         {
-            bool audioSwitch = currentAudioStream && args.Request().OldStreamDescriptor() == currentAudioStream->StreamDescriptor();
+            bool audioSwitch = currentAudioStream && IsAudioOutput(args.Request().OldStreamDescriptor());
             m_pReader->Stop();
             m_pReader->Flush();
 
-            if (currentAudioStream && args.Request().OldStreamDescriptor() == currentAudioStream->StreamDescriptor())
+            if (currentAudioStream && IsAudioOutput(args.Request().OldStreamDescriptor()))
             {
+                // A Media Foundation switch ends a wrapper-side feed swap.
+                audioOutputDescriptor = nullptr;
                 currentAudioStream->DisableStream();
                 currentAudioStream = nullptr;
                 currentAudioStreamInfo = nullptr;
@@ -3716,7 +3718,7 @@ namespace winrt::FFmpegInteropX::implementation
     // isn't an audio-to-audio switch (the caller then switches as upstream). `mutex` is held.
     bool FFmpegMediaSource::TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args)
     {
-        if (!currentAudioStream || args.Request().OldStreamDescriptor() != currentAudioStream->StreamDescriptor()) return false;
+        if (!currentAudioStream || !IsAudioOutput(args.Request().OldStreamDescriptor())) return false;
         std::shared_ptr<MediaSampleProvider> next;
         for (auto& stream : audioStreams)
         {
@@ -3728,6 +3730,7 @@ namespace winrt::FFmpegInteropX::implementation
         baleSwitchStart = std::chrono::steady_clock::now();
         m_pReader->Stop();
         auto previous = currentAudioStream;
+        audioOutputDescriptor = nullptr;
         previous->Flush(false);
         previous->DisableStream();
         previous->SetShadow(true);
@@ -3986,6 +3989,92 @@ static int BaleRav1gPrewarm(uint32_t prepare)
 
 namespace winrt::FFmpegInteropX::implementation
 {
+    bool FFmpegMediaSource::IsAudioOutput(IMediaStreamDescriptor const& descriptor)
+    {
+        if (audioOutputDescriptor) return descriptor == audioOutputDescriptor;
+        return currentAudioStream && descriptor == currentAudioStream->StreamDescriptor();
+    }
+
+    int FFmpegMediaSource::SwitchAudioFeed(int ordinal)
+    {
+        std::lock_guard lock(mutex);
+        if (isClosed || !currentAudioStream || !avFormatCtx) return -1;
+        if (baleAudioSwitchInPlace <= 0)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switch needs bale_audio_switch_in_place=1\n");
+            return 1;
+        }
+        // The ordinal counts every audio stream in container order, as bale_audio_ordinal.
+        int index = -1;
+        for (int i = 0, n = 0; i < static_cast<int>(avFormatCtx->nb_streams); i++)
+        {
+            if (avFormatCtx->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+            if (n++ == ordinal)
+            {
+                index = i;
+                break;
+            }
+        }
+        std::shared_ptr<MediaSampleProvider> next;
+        for (auto& stream : audioStreams)
+        {
+            if (stream->StreamIndex() == index) next = stream;
+        }
+        if (!next)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switch: no opened audio track for ordinal %d\n", ordinal);
+            return 1;
+        }
+        if (next == currentAudioStream) return 0;
+
+        // Media Foundation keeps its decoder only for the same format: compare what each track
+        // delivers (subtype, sample rate, channels, bits).
+        try
+        {
+            auto from = currentAudioStream->StreamDescriptor().as<AudioStreamDescriptor>().EncodingProperties();
+            auto to = next->StreamDescriptor().as<AudioStreamDescriptor>().EncodingProperties();
+            if (from.Subtype() != to.Subtype() || from.SampleRate() != to.SampleRate() || from.ChannelCount() != to.ChannelCount() ||
+                from.BitsPerSample() != to.BitsPerSample())
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switch to ordinal %d not possible: formats differ (%u Hz %u ch -> %u Hz %u ch)\n",
+                    ordinal, from.SampleRate(), from.ChannelCount(), to.SampleRate(), to.ChannelCount());
+                return 1;
+            }
+        }
+        catch (...)
+        {
+            return -1;
+        }
+
+        auto start = std::chrono::steady_clock::now();
+        m_pReader->Stop();
+        auto previous = currentAudioStream;
+        if (!audioOutputDescriptor) audioOutputDescriptor = previous->StreamDescriptor();
+        // Continue right after the last sample handed over: drop the new track's packets up to it.
+        auto continueAt = previous->LastSampleTimestamp;
+        previous->Flush(false);
+        previous->DisableStream();
+        previous->SetShadow(true);
+        next->Flush(false);
+        next->SkipPacketsUntilTimestamp(continueAt);
+        size_t dropped = 0;
+        while (auto packet = next->packetBuffer->PeekPacket())
+        {
+            auto pts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+            if (pts == AV_NOPTS_VALUE || next->ConvertPosition(pts) > continueAt) break;
+            next->packetBuffer->DropPackets(1);
+            dropped++;
+        }
+        auto buffered = next->packetBuffer->PacketCount();
+        next->EnableStream();
+        currentAudioStream = next;
+        currentAudioStreamInfo = next->AudioInfo();
+        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (buffered packets=%zu, dropped=%zu, ms=%.1f)\n",
+            ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        return 0;
+    }
+
     void FFmpegMediaSource::ExpectAudioSwitch()
     {
         std::lock_guard lock(mutex);
@@ -4009,6 +4098,28 @@ extern "C" __declspec(dllexport) int bale_audio_switch_next(void* source)
         winrt::copy_from_abi(media, source);
         winrt::get_self<winrt::FFmpegInteropX::implementation::FFmpegMediaSource>(media)->ExpectAudioSwitch();
         return 0;
+    }
+    catch (...)
+    {
+        return -1;
+    }
+}
+
+// Bale: plain C export (no WinRT API change). Switches the audio track without a Media Foundation
+// stream switch: the selected audio stream is fed from the audio track with this ordinal (0-based,
+// every audio stream in container order), continuing after the last sample handed over. Only for a
+// track with the same format (subtype, sample rate, channels, bits) and with
+// bale_audio_switch_in_place=1 (inactive tracks buffered). 0 = switched, 1 = not possible (switch
+// tracks through Media Foundation instead), -1 = error. source: the FFmpegMediaSource's default
+// interface (IInspectable*).
+extern "C" __declspec(dllexport) int bale_audio_switch_feed(void* source, int ordinal)
+{
+    if (!source || ordinal < 0) return -1;
+    try
+    {
+        winrt::FFmpegInteropX::FFmpegMediaSource media{ nullptr };
+        winrt::copy_from_abi(media, source);
+        return winrt::get_self<winrt::FFmpegInteropX::implementation::FFmpegMediaSource>(media)->SwitchAudioFeed(ordinal);
     }
     catch (...)
     {

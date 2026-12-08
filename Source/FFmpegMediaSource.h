@@ -415,9 +415,16 @@ namespace winrt::FFmpegInteropX::implementation
         // the switch, Startings are answered in place (Media Foundation sends one right before it).
         bool audioSwitchExpected = false;
         std::chrono::steady_clock::time_point audioSwitchExpectedAt{};
+        // Bale (bale_audio_switch_feed): the audio stream Media Foundation selected, when the track
+        // feeding it was swapped inside the wrapper; null while they are the same.
+        IMediaStreamDescriptor audioOutputDescriptor{ nullptr };
+        bool IsAudioOutput(IMediaStreamDescriptor const& descriptor);
     public:
         // Bale (bale_audio_switch_next): the app is about to switch the audio track. Thread-safe.
         void ExpectAudioSwitch();
+        // Bale (bale_audio_switch_feed): feed the selected audio stream from the audio track with this
+        // ordinal. 0 = switched, 1 = not possible without a Media Foundation switch, -1 = error.
+        int SwitchAudioFeed(int ordinal);
     private:
         bool TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args);
         HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek, const char* why);

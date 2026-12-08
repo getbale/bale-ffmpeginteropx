@@ -30,6 +30,14 @@ work is to re-deliver video from P fast after the restart, without a demuxer see
 current path. A custom source is the fallback only if MediaStreamSource itself turns out to impose
 something we can't meet.
 
+## bale.98 finding (2026-12-08)
+
+The source hands over audio and video within milliseconds of every Starting, without nulls, in
+both the upstream and the in-place path; the 1.3-2 s stall is Media Foundation's restart itself.
+So the fix is to avoid the Media Foundation switch: for a track of the same format the wrapper
+feeds the selected audio stream from the other track (`bale_audio_switch_feed`, bale.99), and only
+a format change goes through Media Foundation. Stages 2-3 below matter only for that case.
+
 ## Stages
 
 1. **bale.96/97, in-place switch (shipped, opt-in `bale_audio_switch_in_place`).** bale.96 guessed

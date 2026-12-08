@@ -956,6 +956,28 @@ switch: audio switch announced by the app`, `Bale switch: audio stream switched 
 buffered packets=N, ms=)`, `Bale seek: ... decision=in place (before an announced audio switch)|in
 place (after an audio switch)`. Design and next stages: `bale/design-seamless-audio-switch.md`.
 
+## Audio track switch without a Media Foundation switch
+
+`int bale_audio_switch_feed(void* source, int ordinal)` (bale.99; C export, no WinRT API change;
+needs `bale_audio_switch_in_place=1`) switches the audio track inside the wrapper: Media Foundation
+keeps its selected audio stream and decoder, and the wrapper feeds that stream from the audio track
+with this ordinal (0-based, every audio stream in container order, as `bale_audio_ordinal`),
+continuing right after the last sample it handed over (the new track's buffered packets up to that
+time are dropped; its first sample is marked discontinuous). No Starting, no seek, no pipeline
+restart. Returns 0 = switched, 1 = not possible (the app then switches through Media Foundation as
+before), -1 = error. Not possible when the two tracks deliver different formats to Media Foundation
+(subtype, sample rate, channels, bits): its decoder is kept, so it only fits a track of the same
+format, e.g. two E-AC-3 5.1 language tracks (the Dolby passthrough keeps Atmos per frame). `source`
+is the FFmpegMediaSource's default interface. Logs `Bale switch: audio feed switched to ordinal N
+(stream I) after T, no Media Foundation switch (buffered packets=, dropped=, ms=)` or `... not
+possible: formats differ (...)`.
+
+Why: bale.98 (Bale 0.2.1017, `Bale sample:` lines) showed both streams handing over samples within
+milliseconds of every Starting, with no nulls, yet a track switch through Media Foundation stalls
+1.3 s (upstream path, 3 Startings) to 2 s (in-place path, 6 Startings while it lines video and audio
+up). The stall is Media Foundation's own restart, which no source-side handling of the Startings
+removes; avoiding the Media Foundation switch does.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
