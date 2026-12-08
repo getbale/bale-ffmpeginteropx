@@ -102,12 +102,9 @@ struct BaleGrainExports
 class BaleFilmGrain
 {
 public:
-    // 0 dav1d at open (or after a GPU failure, which fails the stream), 2 GPU on the zero-copy path,
-    // 3 GPU on the staged D3D11 upload (no D3D12); never reset on seek.
+    // 0 dav1d at open (or after a GPU failure, which fails the stream), 3 GPU on the staged D3D11
+    // upload (no D3D12); never reset on seek. (2, GPU on the zero-copy path, was retired in bale.102.)
     int mode = 0;
-    // 8-bit pictures written into P010 by the zero-copy direct write (EightBitZeroCopy); only that
-    // write applies their grain.
-    bool eightInP010 = false;
 
     static int BitDepth(AVPixelFormat format)
     {
@@ -128,43 +125,24 @@ public:
             (BitDepth(input) == 10 && output == AV_PIX_FMT_P010LE);
     }
 
-    static bool EightInP010(AVPixelFormat input, AVPixelFormat output)
-    {
-        return input == AV_PIX_FMT_YUV420P && output == AV_PIX_FMT_P010LE;
-    }
-
     // Must run before avcodec_open2: libdav1d reads apply_grain only during initialization.
-    // GPU grain (2) only for zero-copy streams; a requested 1 (former CPU grain) also selects 2.
-    static int SelectMode(int requested, bool exportOnly, bool dav1d, bool hardware,
-        AVPixelFormat input, AVPixelFormat output, bool zeroCopy, bool eightInP010 = false)
+    // Streams that do not take mode 3 keep dav1d's grain: requested 1 and 2 were GPU grain on the
+    // zero-copy path, retired in bale.102.
+    static int SelectMode(int requested, bool exportOnly, bool dav1d, bool hardware)
     {
-        bool eight = eightInP010 && EightInP010(input, output);
-        int selected = 0;
         const char* reason = nullptr;
         if (exportOnly)
             reason = requested ? "export-only override; mode ignored" : "export-only override";
         else if (requested)
-        {
-            if (!dav1d || hardware) reason = "decoder is not software libdav1d";
-            else if (!zeroCopy) reason = "GPU grain needs the zero-copy upload; keeping dav1d";
-            else if (!BitDepth(input)) reason = "input is not 4:2:0 8/10-bit";
-            else if (!Compatible(input, output) && !eight) reason = "output is not matching NV12/P010";
-            else if (!BaleGrainExports::Get().validate) reason = "grain DLL unavailable or incompatible";
-            else
-            {
-                selected = 2;
-                if (requested == 1) reason = "CPU grain removed; using GPU";
-            }
-        }
-        const char* name = selected == 2 ? "gpu" : "dav1d";
-        if (reason) av_log(nullptr, AV_LOG_INFO, "Bale film grain: mode=%s (%s)\n", name, reason);
-        else av_log(nullptr, AV_LOG_INFO, "Bale film grain: mode=%s\n", name);
-        return selected;
+            reason = !dav1d || hardware ? "decoder is not software libdav1d" : "GPU grain only with mode 3; keeping dav1d";
+        if (reason) av_log(nullptr, AV_LOG_INFO, "Bale film grain: mode=dav1d (%s)\n", reason);
+        else av_log(nullptr, AV_LOG_INFO, "Bale film grain: mode=dav1d\n");
+        return 0;
     }
 
-    // Mode 3 (bale_film_grain_mode=3 on a stream that is not zero-copy): dav1d exports the grain and
-    // the D3D11 grain pass applies it after a plain staged upload. Decided before avcodec_open2, since
-    // dav1d cannot start applying grain later: anything that fails here keeps dav1d's own grain.
+    // Mode 3 (bale_film_grain_mode=3): dav1d exports the grain and the D3D11 grain pass applies it
+    // after a plain staged upload. Decided before avcodec_open2, since dav1d cannot start applying
+    // grain later: anything that fails here keeps dav1d's own grain.
     static int SelectD3D11Mode(AVPixelFormat input, AVPixelFormat output)
     {
         const char* reason = nullptr;
@@ -233,7 +211,7 @@ public:
             return false;
         }
         auto input = static_cast<AVPixelFormat>(frame->format);
-        if (!Compatible(input, output) && !(eightInP010 && EightInP010(input, output)))
+        if (!Compatible(input, output))
         {
             if (!formatLogged)
             {
@@ -246,7 +224,7 @@ public:
         return true;
     }
 
-    // The zero-copy or staged stream fails with this HRESULT (no CPU or ungrained fallback): log once.
+    // The staged stream fails with this HRESULT (no CPU or ungrained fallback): log once.
     void GpuFailed(HRESULT hr, bool creating)
     {
         mode = 0;

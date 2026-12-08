@@ -21,7 +21,7 @@
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
 #include "D3D12VideoDecodeProbe.h"
-// Bale: Media Foundation error codes for streams zero-copy refuses at open.
+// Bale: Media Foundation error codes for video streams Bale refuses at open.
 #include <mferror.h>
 #include <atomic>
 #include <chrono>
@@ -1144,12 +1144,10 @@ namespace winrt::FFmpegInteropX::implementation
         std::shared_ptr<MediaSampleProvider> result = nullptr;
 
         int filmGrainMode = 0;
-        bool eightBitZeroCopy = false;
-        bool zeroCopyStream = false;
         baleVideoRefused = false;
-        // Bale: opt-in GPU AV1 decoding. bale_zero_copy, bale_d3d11_upload and bale_film_grain_mode do
-        // not apply to it (the decoder applies film grain); when it cannot take the stream, the
-        // paths below do, with those keys.
+        // Bale: opt-in GPU AV1 decoding. bale_d3d11_upload and bale_film_grain_mode do not apply to it
+        // (the decoder applies film grain); when it cannot take the stream, the paths below do, with
+        // those keys.
         if (baleAv1Decoder > 0 && avStream->codecpar->codec_id == AV_CODEC_ID_AV1 && !config->IsFrameGrabber)
         {
             result = CreateGpuDecoderStream(avStream, index);
@@ -1297,41 +1295,15 @@ namespace winrt::FFmpegInteropX::implementation
                 // Bale: select before open, since libdav1d reads apply_grain at initialization.
                 bool dav1d = std::string(avVideoCodec->name) == "libdav1d";
                 bool hardware = avVideoCodecCtx->hw_device_ctx != nullptr;
-                // Software libdav1d with the D3D11 upload and zero-copy requested: zero-copy only, no
-                // CPU output path. Frame grabbers and upload-off keep the upstream path.
-                bool zeroCopyRoute = dav1d && !hardware && baleD3d11Upload > 0 && baleZeroCopy > 0 && !config->IsFrameGrabber;
-                // Same inputs as the provider's ZeroCopy (set in CreateVideoSampleProvider).
-                eightBitZeroCopy = UncompressedVideoSampleProvider::EightBitZeroCopy(avVideoCodecCtx->pix_fmt, dav1d,
-                    hardware, zeroCopyRoute ? 1 : 0, config.as<winrt::FFmpegInteropX::MediaSourceConfig>());
                 auto outputFormat = UncompressedVideoSampleProvider::SelectOutputPixelFormat(avVideoCodecCtx->pix_fmt,
                     (avVideoCodec->capabilities & AV_CODEC_CAP_DR1) && !hardware,
-                    config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), eightBitZeroCopy);
-                zeroCopyStream = zeroCopyRoute &&
-                    UncompressedVideoSampleProvider::ZeroCopyEligible(avVideoCodecCtx->pix_fmt, outputFormat, eightBitZeroCopy);
-                // Mode 3: GPU grain on the staged D3D11 upload, for streams that are not zero-copy; on
-                // the zero-copy route it means GPU grain there (2).
-                bool stagedGrainRoute = baleFilmGrainMode == 3 && baleDav1dExportFilmGrain == 0 && !zeroCopyRoute &&
+                    config.as<winrt::FFmpegInteropX::MediaSourceConfig>());
+                // Mode 3: GPU grain on the staged D3D11 upload. Modes 1 and 2 keep dav1d's grain.
+                bool stagedGrainRoute = baleFilmGrainMode == 3 && baleDav1dExportFilmGrain == 0 &&
                     dav1d && !hardware && !config->IsFrameGrabber;
                 filmGrainMode = stagedGrainRoute
                     ? BaleFilmGrain::SelectD3D11Mode(avVideoCodecCtx->pix_fmt, outputFormat)
-                    : BaleFilmGrain::SelectMode((std::min)(baleFilmGrainMode, 2), baleDav1dExportFilmGrain > 0,
-                        dav1d, hardware, avVideoCodecCtx->pix_fmt, outputFormat, zeroCopyStream, eightBitZeroCopy);
-                // Bale: refuse the stream at open (no provider, so the app replans to a server
-                // transcode) when zero-copy cannot take it or requested GPU grain is unavailable.
-                if (zeroCopyRoute)
-                {
-                    const char* refusal = nullptr;
-                    if (!BaleZeroCopyExports::Get().create) refusal = "bale_gpu zero-copy ABI 1 not found";
-                    else if (!zeroCopyStream) refusal = "pixel format not zero-copy eligible";
-                    else if (baleFilmGrainMode > 0 && baleDav1dExportFilmGrain == 0 && filmGrainMode != 2) refusal = "GPU film grain unavailable";
-                    if (refusal)
-                    {
-                        av_log(nullptr, AV_LOG_WARNING, "Bale zero-copy: refusing video stream (%s, format %d).\n",
-                            refusal, static_cast<int>(avVideoCodecCtx->pix_fmt));
-                        baleVideoRefused = true;
-                        hr = E_FAIL;
-                    }
-                }
+                    : BaleFilmGrain::SelectMode(baleFilmGrainMode, baleDav1dExportFilmGrain > 0, dav1d, hardware);
                 // Export-only is independent and always wins. Otherwise keep dav1d grain unless
                 // Rust's loader and both input/output formats have passed the pre-open checks.
                 if (SUCCEEDED(hr) && dav1d && (baleDav1dExportFilmGrain > 0 || filmGrainMode > 0))
@@ -1350,7 +1322,7 @@ namespace winrt::FFmpegInteropX::implementation
             if (SUCCEEDED(hr))
             {
                 // Detect video format and create video stream descriptor accordingly
-                result = CreateVideoSampleProvider(avStream, avVideoCodecCtx, index, filmGrainMode, eightBitZeroCopy, zeroCopyStream);
+                result = CreateVideoSampleProvider(avStream, avVideoCodecCtx, index, filmGrainMode);
             }
 
             // free codec context if failed
@@ -2573,7 +2545,7 @@ namespace winrt::FFmpegInteropX::implementation
         return false;
     }
 
-    std::shared_ptr<MediaSampleProvider> FFmpegMediaSource::CreateVideoSampleProvider(AVStream* avStream, AVCodecContext* avVideoCodecCtx, int index, int filmGrainMode, bool eightBitZeroCopy, bool zeroCopyStream)
+    std::shared_ptr<MediaSampleProvider> FFmpegMediaSource::CreateVideoSampleProvider(AVStream* avStream, AVCodecContext* avVideoCodecCtx, int index, int filmGrainMode)
     {
         std::shared_ptr<MediaSampleProvider> videoSampleProvider = nullptr;
         winrt::FFmpegInteropX::HardwareDecoderStatus hardwareDecoderStatus = HardwareDecoderStatus::Unknown;
@@ -2685,16 +2657,12 @@ namespace winrt::FFmpegInteropX::implementation
                 hardwareDecoderStatus = HardwareDecoderStatus::NotAvailable;
             }
             auto uncompressed = new UncompressedVideoSampleProvider(m_pReader, avFormatCtx, avVideoCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, hardwareDecoderStatus, useHdr);
-            // Bale: the pre-open decision (CreateVideoStream); never enable zero-copy here alone.
-            // Frame grabbers and upload-off never get it.
-            uncompressed->ZeroCopy = zeroCopyStream ? 1 : 0;
-            uncompressed->ZeroCopyEightBit = eightBitZeroCopy && zeroCopyStream;
-            uncompressed->FilmGrain.eightInP010 = uncompressed->ZeroCopyEightBit;
+            // Bale: the pre-open grain decision (CreateVideoStream).
             uncompressed->FilmGrain.mode = filmGrainMode;
-            uncompressed->StagedGrain = filmGrainMode == 3 && !zeroCopyStream ? 1 : 0;
+            uncompressed->StagedGrain = filmGrainMode == 3 ? 1 : 0;
             // Bale: the stage for software frames too (tone map, downscale to the target size, dither), as
             // for d3d11va: bale_tonemap, or an SDR source larger than the target. Its input is NV12/P010.
-            if (!zeroCopyStream && !config->IsFrameGrabber)
+            if (!config->IsFrameGrabber)
             {
                 auto parameters = avcodec_parameters_alloc();
                 if (parameters && avcodec_parameters_copy(parameters, avStream->codecpar) >= 0)
@@ -2823,6 +2791,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_dav1d_max_frame_delay") { target = &baleDav1dMaxFrameDelay; minimum = 0; maximum = 64; }
         else if (key == "bale_dav1d_export_film_grain") { target = &baleDav1dExportFilmGrain; minimum = 0; maximum = 1; }
         else if (key == "bale_film_grain_mode") { target = &baleFilmGrainMode; minimum = 0; maximum = 3; }
+        // 6 (the zero-copy pool variant) was retired in bale.102: still accepted, read as 0 below.
         else if (key == "bale_d3d11_upload") { target = &baleD3d11Upload; minimum = 0; maximum = 6; }
         else if (key == "bale_tonemap") { target = &baleToneMap; minimum = 0; maximum = 2; }
         // Retired debug keys: still accepted (old ranges) so older apps that send them keep working,
@@ -2833,7 +2802,8 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_tonemap_output_height") { target = &baleToneMapOutputHeight; minimum = 0; maximum = 8192; }
         else if (key == "bale_tonemap_white_nits") { target = &baleToneMapWhiteNits; minimum = 0; maximum = 400; }
         else if (key == "bale_tonemap_output_depth") { target = &baleToneMapOutputDepth; minimum = 0; maximum = 10; }
-        else if (key == "bale_zero_copy") { target = &baleZeroCopy; minimum = 0; maximum = 1; }
+        // Retired (bale.102): the dav1d zero-copy route (needed native patch p1); accepted and ignored.
+        else if (key == "bale_zero_copy") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_decode_thread_priority") { target = &baleDecodeThreadPriority; minimum = 0; maximum = 2; }
         else if (key == "bale_decoder_use_max_resolution") { target = &baleDecoderUseMaxResolution; minimum = 0; maximum = 1; }
         else if (key == "bale_decoder_max_dpb_count") { target = &baleDecoderMaxDpbCount; minimum = 0; maximum = 16; }
@@ -2895,6 +2865,11 @@ namespace winrt::FFmpegInteropX::implementation
         }
 
         *target = parsed;
+        if (target == &baleD3d11Upload && parsed == 6)
+        {
+            baleD3d11Upload = 0;
+            av_log(nullptr, AV_LOG_INFO, "Bale option bale_d3d11_upload=6 retired; ignored\n");
+        }
         if (target == &retired)
         {
             av_log(nullptr, AV_LOG_INFO, "Bale option %s retired; ignored\n", key.c_str());
@@ -3108,19 +3083,6 @@ namespace winrt::FFmpegInteropX::implementation
         }
     }
 
-    bool FFmpegMediaSource::HasZeroCopyStream()
-    {
-        for (auto& stream : videoStreams)
-        {
-            if (stream->Decoder() == DecoderEngine::FFmpegSoftwareDecoder)
-            {
-                auto uncompressed = std::dynamic_pointer_cast<UncompressedVideoSampleProvider>(stream);
-                if (uncompressed && uncompressed->ZeroCopy > 0) return true;
-            }
-        }
-        return false;
-    }
-
     bool FFmpegMediaSource::HasStagedGrainStream()
     {
         for (auto& stream : videoStreams)
@@ -3147,7 +3109,7 @@ namespace winrt::FFmpegInteropX::implementation
         av_log(nullptr, AV_LOG_ERROR, "Bale video: stream failed (hr=0x%08X); raising MediaStreamSource error.\n", static_cast<unsigned>(hr));
         try
         {
-            sender.NotifyError(hr == E_INVALIDARG || hr == UncompressedVideoSampleProvider::ZeroCopyMissed
+            sender.NotifyError(hr == E_INVALIDARG
                 ? MediaStreamSourceErrorStatus::UnsupportedMediaFormat
                 : MediaStreamSourceErrorStatus::DecodeError);
         }
@@ -3245,11 +3207,10 @@ namespace winrt::FFmpegInteropX::implementation
                 }
             }
 
-            // Bale: zero-copy streams need their upload device and bale_zc handle before any decode,
-            // including when another stream opened a hardware context; so do staged grain streams
-            // (their grain handle), which need no bale_d3d11_upload.
-            if (isFirstSeek && !config->IsFrameGrabber &&
-                ((baleD3d11Upload > 0 && HasZeroCopyStream()) || HasStagedGrainStream()))
+            // Bale: staged grain and software stage streams need their upload device (and grain handle)
+            // before any decode, including when another stream opened a hardware context. They need
+            // no bale_d3d11_upload.
+            if (isFirstSeek && !config->IsFrameGrabber && HasStagedGrainStream())
             {
                 InitializeUploadDevice(sender);
             }

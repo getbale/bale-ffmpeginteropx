@@ -8,77 +8,6 @@
 #include "DirectXInteropHelper.h"
 #include "VideoFrameProcessor.h"
 
-// Bale: bale_gpu.dll zero-copy ABI 1. dav1d decodes into GPU-visible buffers from bale_zc_alloc and
-// bale_zc_repack turns one into a P010 texture on the MSS device, with no staging map or CPU fill.
-// The optional bale_zc_repack_into writes the pooled texture itself, skipping the landing copy;
-// the optional bale_zc_repack_into_bits does the same for 8-bit pictures (P010 samples << 8).
-// Layouts mirror the Rust repr(C) structs.
-struct BaleZcFrame
-{
-    uint32_t width;
-    uint32_t height;
-    uint32_t lumaStride;
-    uint32_t chromaStride;
-    uint64_t offsets[3]; // Y, U, V plane starts in bytes from the buffer's CPU address.
-};
-static_assert(sizeof(BaleZcFrame) == 40, "BaleZcFrame must match the zero-copy ABI");
-
-struct BaleZcStats
-{
-    uint64_t buffersCreated;
-    uint64_t buffersLive;
-    uint64_t buffersPeak;
-    uint64_t buffersPooled;
-    uint64_t framesRepacked;
-    uint64_t allocFailures;
-    uint64_t allocWaits;
-    uint64_t landingCopies; // Frames that took an extra GPU copy (the device cannot share UAV P010).
-};
-static_assert(sizeof(BaleZcStats) == 64, "BaleZcStats must match the zero-copy ABI");
-
-struct BaleZeroCopyExports
-{
-    uint32_t (__cdecl* abiVersion)() = nullptr;
-    HRESULT (__cdecl* create)(void*, void*, void**) = nullptr;
-    HRESULT (__cdecl* alloc)(void*, uint64_t, uint8_t**, void**) = nullptr;
-    HRESULT (__cdecl* release)(void*) = nullptr;
-    HRESULT (__cdecl* repack)(void*, void*, const BaleZcFrame*, void**) = nullptr;
-    HRESULT (__cdecl* stats)(void*, BaleZcStats*) = nullptr;
-    void (__cdecl* destroy)(void*) = nullptr;
-    // Optional (added within ABI 1): null in an older bale_gpu, which then only lands frames.
-    HRESULT (__cdecl* repackInto)(void*, void*, const BaleZcFrame*, const BaleGrainParams*, void*) = nullptr;
-    HRESULT (__cdecl* repackIntoBits)(void*, void*, const BaleZcFrame*, uint32_t, const BaleGrainParams*, void*) = nullptr;
-
-    static const BaleZeroCopyExports& Get()
-    {
-        // One load attempt per process; the module stays loaded, so buffer releases that outlive
-        // every handle (dav1d references freed with the codec) still reach it.
-        static const BaleZeroCopyExports exports = []
-        {
-            BaleZeroCopyExports api;
-            auto module = LoadPackagedLibrary(L"bale_gpu.dll", 0);
-            if (!module) return api;
-            api.abiVersion = reinterpret_cast<decltype(api.abiVersion)>(GetProcAddress(module, "bale_zc_abi_version"));
-            api.create = reinterpret_cast<decltype(api.create)>(GetProcAddress(module, "bale_zc_create"));
-            api.alloc = reinterpret_cast<decltype(api.alloc)>(GetProcAddress(module, "bale_zc_alloc"));
-            api.release = reinterpret_cast<decltype(api.release)>(GetProcAddress(module, "bale_zc_release"));
-            api.repack = reinterpret_cast<decltype(api.repack)>(GetProcAddress(module, "bale_zc_repack"));
-            api.stats = reinterpret_cast<decltype(api.stats)>(GetProcAddress(module, "bale_zc_stats"));
-            api.destroy = reinterpret_cast<decltype(api.destroy)>(GetProcAddress(module, "bale_zc_destroy"));
-            api.repackInto = reinterpret_cast<decltype(api.repackInto)>(GetProcAddress(module, "bale_zc_repack_into"));
-            api.repackIntoBits = reinterpret_cast<decltype(api.repackIntoBits)>(GetProcAddress(module, "bale_zc_repack_into_bits"));
-            if (!api.abiVersion || !api.create || !api.alloc || !api.release || !api.repack || !api.stats ||
-                !api.destroy || api.abiVersion() != 1)
-            {
-                FreeLibrary(module);
-                return BaleZeroCopyExports{};
-            }
-            return api;
-        }();
-        return exports;
-    }
-};
-
 // Bale debug: wall time per upload stage on the producing thread, summed per 240-frame window.
 struct BaleUploadTiming
 {
@@ -112,9 +41,9 @@ struct BaleUploadTiming
         if (ticks > peak[stage]) peak[stage] = ticks;
     }
 
-    // Called once per zero-copy frame, after its sample. Logs average/max ms per stage.
-    // path: 0 staged (fill = swscale into the staging texture, gpu = grain or copy submit),
-    // 2 zero-copy landing (fill = repack submit), 3 zero-copy direct write (gpu = repack submit). Decode-ahead also uses Now/Ms for its own timing.
+    // Called once per staged frame, after its sample. Logs average/max ms per stage.
+    // path: 0 staged (fill = swscale into the staging texture, gpu = grain or copy submit). Decode-ahead
+    // also uses Now/Ms for its own timing.
     void EndFrame(int path)
     {
         lastEnd = Now();
@@ -132,15 +61,12 @@ struct BaleUploadTiming
 };
 
 // Bale: software AV1 output on the MSS device, in pooled NV12/P010 textures handed to MF.
-// Zero-copy: bale_gpu writes (or lands) each dav1d picture into textures that D3D12 can open (UAV +
-// NT shared handle). Staged: the CPU writes each converted frame into a STAGING ring texture, and
-// a D3D11 copy or the D3D11 grain pass moves it into a plain render-target texture (no D3D12).
+// The CPU writes each converted frame into a STAGING ring texture, and a D3D11 copy or the D3D11
+// grain pass moves it into a plain render-target texture (no D3D12).
 // Decode/seek serialize SetOutput/Map/Create*Sample/Flush. Processed can arrive on any MF thread.
 class BaleD3D11Upload : public std::enable_shared_from_this<BaleD3D11Upload>
 {
 public:
-    enum class Pool { ZeroCopy, Plain };
-
     // A mapped staging texture; Create*Sample unmaps it, so does the destructor.
     struct Mapping
     {
@@ -163,15 +89,9 @@ public:
         }
     };
 
-    BaleD3D11Upload(winrt::com_ptr<ID3D11Device> device, winrt::com_ptr<ID3D11DeviceContext> context, Pool pool)
+    BaleD3D11Upload(winrt::com_ptr<ID3D11Device> device, winrt::com_ptr<ID3D11DeviceContext> context)
         : device(device), context(context), texturePool(device, 0)
     {
-        if (pool == Pool::Plain)
-        {
-            // The grain pass draws into the target (render target); MF reads it.
-            bindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            miscFlags = 0;
-        }
     }
 
     ~BaleD3D11Upload()
@@ -307,30 +227,6 @@ public:
     void PrepareGrain(BaleFilmGrain& grain)
     {
         EnsureGrain(grain);
-    }
-
-    // Zero-copy: `landing` is bale_zc_repack's borrowed P010 texture (SetOutput size), valid until
-    // the next repack. Copied or grained into a pooled texture here, before that next repack.
-    MediaStreamSample CreateLandedSample(ID3D11Texture2D* landing, TimeSpan position, IDirect3DSurface* surface,
-        BaleFilmGrain& grain, const BaleGrainParams* params)
-    {
-        return Publish(position, surface, "zero-copy CopyResource", [&](ID3D11Texture2D* texture)
-            {
-                // GPU grain failure throws (the stream fails); there is no ungrained fallback.
-                if (params) ApplyGrain(grain, *params, landing, texture);
-                else context->CopyResource(texture, landing);
-                return true;
-            });
-    }
-
-    // Zero-copy direct write: `write` fills a pooled texture of the SetOutput size itself, or
-    // returns false having left it untouched; the texture then goes back to the pool and the
-    // sample is null. `position` is read only after a successful write, so `write` may set it.
-    // Failures after a write throw, like the other paths.
-    template <typename Write>
-    MediaStreamSample CreateWrittenSample(const TimeSpan& position, IDirect3DSurface* surface, Write&& write)
-    {
-        return Publish(position, surface, "zero-copy direct write", std::forward<Write>(write));
     }
 
     void EndGrain() { DestroyGrain(); }
@@ -522,8 +418,9 @@ private:
     winrt::com_ptr<ID3D11Device> device;
     winrt::com_ptr<ID3D11DeviceContext> context;
     TexturePool texturePool;
-    UINT bindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    UINT miscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
+    // The grain pass draws into the target (render target); MF reads it.
+    UINT bindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    UINT miscFlags = 0;
     // Protected by samplesMutex; totals survive Flush, so each diagnostic is logged once per uploader.
     unsigned issuedSamples = 0;
     unsigned processedSamples = 0;

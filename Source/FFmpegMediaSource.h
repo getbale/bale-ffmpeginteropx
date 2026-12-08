@@ -253,7 +253,7 @@ namespace winrt::FFmpegInteropX::implementation
         std::shared_ptr<MediaSampleProvider> CreateVideoStream(AVStream* avStream, int index);
         std::shared_ptr<SubtitleProvider> CreateSubtitleSampleProvider(AVStream* avStream, int index);
         std::shared_ptr<MediaSampleProvider> CreateAudioSampleProvider(AVStream* avStream, AVCodecContext* avCodecCtx, int index);
-        std::shared_ptr<MediaSampleProvider> CreateVideoSampleProvider(AVStream* avStream, AVCodecContext* avCodecCtx, int index, int filmGrainMode, bool eightBitZeroCopy, bool zeroCopyStream);
+        std::shared_ptr<MediaSampleProvider> CreateVideoSampleProvider(AVStream* avStream, AVCodecContext* avCodecCtx, int index, int filmGrainMode);
         HRESULT ParseOptions(PropertySet const& ffmpegOptions);
         void MediaStreamSourceClosed(MediaStreamSource const& sender, MediaStreamSourceClosedEventArgs const& args);
         void OnStarting(MediaStreamSource const& sender, MediaStreamSourceStartingEventArgs const& args);
@@ -347,7 +347,8 @@ namespace winrt::FFmpegInteropX::implementation
         int baleDav1dMaxFrameDelay = 0;
         int baleDav1dExportFilmGrain = 0;
         int baleFilmGrainMode = 0;
-        // 0 = off (upstream CPU output); any nonzero value = the D3D12-writable upload texture.
+        // 0 = off; 1-5 = upload diagnostics on (the staged upload itself needs no key). 6, the
+        // zero-copy pool variant, was retired in bale.102 and reads as 0.
         int baleD3d11Upload = 0;
         // Opt-in D3D11 10-bit PQ -> NV12 BT.709: 0 = off, 1 = BT.2390, 2 = Hable.
         int baleToneMap = 0;
@@ -359,9 +360,6 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: the SDR white (nits) the tone map maps to, for the stage and rav1g's display pass (0 or unset =
         // 100; 1-79 act as 80; at most 400).
         int baleToneMapWhiteNits = 0;
-        // 1 = software libdav1d decodes into bale_gpu zero-copy buffers (needs the D3D11 upload).
-        // Zero-copy only: a stream it cannot take is refused or fails (no CPU fallback).
-        int baleZeroCopy = 0;
         int baleDecodeThreadPriority = 0;
         int baleDecoderUseMaxResolution = 0;
         int baleDecoderMaxDpbCount = 0;
@@ -466,13 +464,12 @@ namespace winrt::FFmpegInteropX::implementation
         void InitializeUploadDevice(MediaStreamSource const& sender);
         void DisableUploadStreams(HRESULT hr);
         void CloseUploadDevice();
-        // Bale: true once the current video stream's zero-copy failure was raised (NotifyError).
+        // Bale: true once the current video stream's latched failure was raised (NotifyError).
         bool baleFatalRaised = false; // Under mutex.
-        // Bale: set by CreateVideoStream when it refused the stream (zero-copy, or a GPU decoder
+        // Bale: set by CreateVideoStream when it refused the stream (a GPU decoder
         // fallback above bale_av1_fallback_max_height); a refused default stream fails the open.
         bool baleVideoRefused = false;
         bool RaiseBaleFatal(MediaStreamSource const& sender);
-        bool HasZeroCopyStream();
         bool HasStagedGrainStream();
 
         // Bale: 1 = AV1 decodes on the GPU with rav1g (GpuDecoderSampleProvider); 0 = the FFmpeg paths.

@@ -22,7 +22,6 @@
 #include "NativeBufferFactory.h"
 #include <mfapi.h>
 #include <d3d10.h>
-#include <unordered_set>
 #include <cmath>
 #include "VideoFilterFactory.h"
 #include "VideoColorAttributes.h"
@@ -38,57 +37,6 @@ using namespace NativeBuffer;
 using namespace winrt::Windows::Media::MediaProperties;
 using namespace winrt::Windows::Foundation;
 using namespace winrt::Windows::Media::Core;
-
-namespace
-{
-    // Bale zero-copy: ids of the live bale_zc buffers get_zero_copy_buffer handed to dav1d. A
-    // decoded picture whose buffer id is missing came from dav1d's own pool (alloc timeout, seek
-    // burst, I400) and is dropped, never passed to bale_zc. Process-global and never destroyed:
-    // buffer releases run on any thread, also after every provider is gone. Ids are never reused.
-    class BaleZcLiveIds
-    {
-    public:
-        bool Add(void* id) noexcept
-        {
-            AcquireSRWLockExclusive(&lock);
-            bool added = false;
-            try
-            {
-                added = ids.insert(id).second;
-            }
-            catch (...)
-            {
-            }
-            ReleaseSRWLockExclusive(&lock);
-            return added;
-        }
-
-        void Remove(void* id) noexcept
-        {
-            AcquireSRWLockExclusive(&lock);
-            ids.erase(id);
-            ReleaseSRWLockExclusive(&lock);
-        }
-
-        bool Contains(void* id) noexcept
-        {
-            AcquireSRWLockShared(&lock);
-            bool found = ids.find(id) != ids.end();
-            ReleaseSRWLockShared(&lock);
-            return found;
-        }
-
-    private:
-        SRWLOCK lock = SRWLOCK_INIT;
-        std::unordered_set<void*> ids;
-    };
-
-    BaleZcLiveIds& LiveZeroCopyIds()
-    {
-        static BaleZcLiveIds* ids = new BaleZcLiveIds();
-        return *ids;
-    }
-}
 
 UncompressedVideoSampleProvider::UncompressedVideoSampleProvider(
     std::shared_ptr<FFmpegReader> reader,
@@ -121,10 +69,9 @@ bool UncompressedVideoSampleProvider::ConversionNeedsTenBitOutput(AVPixelFormat 
     return depth > 8;
 }
 
-AVPixelFormat UncompressedVideoSampleProvider::SelectOutputPixelFormat(AVPixelFormat input, bool direct, MediaSourceConfig const& config, bool eightBitZeroCopy)
+AVPixelFormat UncompressedVideoSampleProvider::SelectOutputPixelFormat(AVPixelFormat input, bool direct, MediaSourceConfig const& config)
 {
     if (config.as<implementation::MediaSourceConfig>()->IsFrameGrabber) return AV_PIX_FMT_BGRA;
-    if (eightBitZeroCopy && input == AV_PIX_FMT_YUV420P) return AV_PIX_FMT_P010LE;
     if (config.Video().VideoOutputAllowIyuv() && (input == AV_PIX_FMT_YUV420P || input == AV_PIX_FMT_YUVJ420P) && direct) return input;
     if (input == AV_PIX_FMT_YUV420P10LE && config.Video().VideoOutputAllow10bit()) return AV_PIX_FMT_P010LE;
     if (config.Video().VideoOutputAllow10bit() && ConversionNeedsTenBitOutput(input)) return AV_PIX_FMT_P010LE;
@@ -134,25 +81,10 @@ AVPixelFormat UncompressedVideoSampleProvider::SelectOutputPixelFormat(AVPixelFo
     return AV_PIX_FMT_NV12; // Upstream fallback when no format is allowed.
 }
 
-bool UncompressedVideoSampleProvider::EightBitZeroCopy(AVPixelFormat input, bool dav1d, bool hardware, int zeroCopy, MediaSourceConfig const& config)
-{
-    // YUVJ is not taken: the shift keeps sample values, it never converts range.
-    return input == AV_PIX_FMT_YUV420P && dav1d && !hardware && zeroCopy > 0 &&
-        !config.as<implementation::MediaSourceConfig>()->IsFrameGrabber && config.Video().VideoOutputAllow10bit() &&
-        BaleZeroCopyExports::Get().repackIntoBits != nullptr;
-}
-
-bool UncompressedVideoSampleProvider::ZeroCopyEligible(AVPixelFormat input, AVPixelFormat output, bool eightBitZeroCopy)
-{
-    return output == AV_PIX_FMT_P010LE &&
-        (input == AV_PIX_FMT_YUV420P10LE || (eightBitZeroCopy && input == AV_PIX_FMT_YUV420P));
-}
-
 void UncompressedVideoSampleProvider::SelectOutputFormat()
 {
     m_OutputPixelFormat = HasProcessedOutput() ? ProcessedOutputPixelFormat() : SelectOutputPixelFormat(m_pAvCodecCtx->pix_fmt,
-        (m_pAvCodecCtx->codec->capabilities & AV_CODEC_CAP_DR1) && decoder != DecoderEngine::FFmpegD3D11HardwareDecoder, m_config,
-        ZeroCopyEightBit);
+        (m_pAvCodecCtx->codec->capabilities & AV_CODEC_CAP_DR1) && decoder != DecoderEngine::FFmpegD3D11HardwareDecoder, m_config);
     switch (m_OutputPixelFormat)
     {
     case AV_PIX_FMT_BGRA: outputMediaSubtype = MediaEncodingSubtypes::Bgra8(); break;
@@ -183,17 +115,6 @@ void UncompressedVideoSampleProvider::SelectOutputFormat()
 
         m_pAvCodecCtx->get_buffer2 = get_buffer2;
         m_pAvCodecCtx->opaque = (void*)this;
-    }
-    else if (ZeroCopy && decoder == DecoderEngine::FFmpegSoftwareDecoder &&
-        std::string(m_pAvCodecCtx->codec->name) == "libdav1d" &&
-        ZeroCopyEligible(m_pAvCodecCtx->pix_fmt, m_OutputPixelFormat, ZeroCopyEightBit))
-    {
-        // Bale zero-copy: the patched libdav1d (native p1) asks a replaced get_buffer2 for each
-        // picture, per picture, so installing it before the first decode is enough. SetUploadDevice
-        // creates the handle in OnStarting, before the first decode; without it the hook declines.
-        m_pAvCodecCtx->get_buffer2 = get_zero_copy_buffer;
-        m_pAvCodecCtx->opaque = (void*)this;
-        zeroCopyHooked = true;
     }
 }
 
@@ -272,10 +193,10 @@ HRESULT UncompressedVideoSampleProvider::InitializeScalerIfRequired(AVFrame* avF
 }
 
 // Bale: shared renderer context calls must be protected, even on the decode-ahead worker.
-// Only zero-copy and staged grain streams get an uploader; any setup failure fails the stream.
+// Only staged grain and software stage streams get an uploader; any setup failure fails the stream.
 HRESULT UncompressedVideoSampleProvider::SetUploadDevice(winrt::com_ptr<ID3D11Device> newDevice, winrt::com_ptr<ID3D11DeviceContext> newContext, int variant)
 {
-    if (!ZeroCopy && !StagedGrain && !softwareStage) return S_FALSE;
+    if (!StagedGrain && !softwareStage) return S_FALSE;
     auto fatalHr = FatalError();
     if (FAILED(fatalHr)) return fatalHr;
     try
@@ -293,31 +214,23 @@ HRESULT UncompressedVideoSampleProvider::SetUploadDevice(winrt::com_ptr<ID3D11De
         if (!protectedContext) winrt::throw_hresult(E_FAIL);
         av_log(nullptr, AV_LOG_INFO, "Bale D3D11 upload output declared: %dx%d subtype=%s.\n",
             outputFrameWidth, outputFrameHeight, winrt::to_string(outputMediaSubtype).c_str());
-        if (ZeroCopy)
-        {
-            upload = std::make_shared<BaleD3D11Upload>(newDevice, newContext, BaleD3D11Upload::Pool::ZeroCopy);
-            winrt::check_hresult(CreateZeroCopy(newDevice, newContext));
-        }
-        else
-        {
-            // Staged grain or the software stage: plain render-target pool; the grain handle (and its
-            // self-test) now when grain is on.
-            upload = std::make_shared<BaleD3D11Upload>(newDevice, newContext, BaleD3D11Upload::Pool::Plain);
-            if (StagedGrain) upload->PrepareGrain(FilmGrain);
-        }
+        // Staged grain or the software stage: plain render-target pool; the grain handle (and its
+        // self-test) now when grain is on.
+        upload = std::make_shared<BaleD3D11Upload>(newDevice, newContext);
+        if (StagedGrain) upload->PrepareGrain(FilmGrain);
         return S_OK;
     }
     catch (...)
     {
-        return Fail(winrt::to_hresult(), ZeroCopy ? "upload device or zero-copy setup failed" : "upload device or D3D11 grain/stage setup failed");
+        return Fail(winrt::to_hresult(), "upload device or D3D11 grain/stage setup failed");
     }
 }
 
 void UncompressedVideoSampleProvider::DisableUpload(HRESULT hr)
 {
-    // Zero-copy and staged grain have no CPU output path: losing the upload device fails the stream.
-    // Other streams never get an uploader.
-    if (ZeroCopy || StagedGrain || softwareStage) Fail(hr, "upload device lost or unavailable");
+    // Staged grain and the software stage have no CPU output path: losing the upload device fails the
+    // stream. Other streams never get an uploader.
+    if (StagedGrain || softwareStage) Fail(hr, "upload device lost or unavailable");
 }
 
 // Bale: latches the first failure. Afterwards CreateBufferFromFrame/CreateNextSampleBuffer return
@@ -328,27 +241,16 @@ HRESULT UncompressedVideoSampleProvider::Fail(HRESULT hr, const char* reason)
     HRESULT expected = S_OK;
     if (fatal.compare_exchange_strong(expected, hr))
     {
-        av_log(nullptr, AV_LOG_ERROR, "Bale zero-copy failed: %s (hr=0x%08X); stopping the stream.\n",
+        av_log(nullptr, AV_LOG_ERROR, "Bale D3D11 upload failed: %s (hr=0x%08X); stopping the stream.\n",
             reason, static_cast<unsigned>(hr));
     }
     uploadSample = nullptr;
-    // Before the uploader (and its D3D11 context use) goes away.
-    DisableZeroCopy(hr);
     upload.reset();
     return fatal.load();
 }
 
 UncompressedVideoSampleProvider::~UncompressedVideoSampleProvider()
 {
-    // The base destructor frees the codec later: stop the hook from seeing this provider, then
-    // destroy the handle. Pictures dav1d still holds are released into the closed pool.
-    if (zeroCopyHooked && m_pAvCodecCtx && m_pAvCodecCtx->get_buffer2 == get_zero_copy_buffer)
-    {
-        m_pAvCodecCtx->get_buffer2 = avcodec_default_get_buffer2;
-        m_pAvCodecCtx->opaque = nullptr;
-    }
-    DisableZeroCopy(S_OK);
-
     if (m_pSwsCtx)
     {
         sws_freeContext(m_pSwsCtx);
@@ -373,7 +275,7 @@ HRESULT UncompressedVideoSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer,
 {
     UNREFERENCED_PARAMETER(frameDuration);
 
-    // Bale: a failed zero-copy stream decodes nothing more.
+    // Bale: a failed staged stream decodes nothing more.
     auto fatalHr = FatalError();
     if (FAILED(fatalHr)) return fatalHr;
 
@@ -383,8 +285,7 @@ HRESULT UncompressedVideoSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer,
     if (softwareStage) return SoftwareStageFrame(avFrame, surface, framePts);
     CheckFrameSize(avFrame);
 
-    // Bale: zero-copy and staged grain streams have no CPU output path; every other stream is upstream.
-    if (ZeroCopy) return ZeroCopyFrame(avFrame, surface, framePts);
+    // Bale: staged grain streams have no CPU output path; every other stream is upstream.
     if (StagedGrain) return StagedGrainFrame(avFrame, surface, framePts);
 
     if (outputDirectBuffer)
@@ -461,38 +362,6 @@ HRESULT UncompressedVideoSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer,
     return hr;
 }
 
-// Bale: every zero-copy frame goes out as a GPU sample, is dropped (not a zero-copy picture), or
-// fails the stream. There is no CPU, staging or ungrained fallback.
-HRESULT UncompressedVideoSampleProvider::ZeroCopyFrame(AVFrame* avFrame, IDirect3DSurface* surface, int64_t& framePts)
-{
-    if (!upload || !zeroCopy.load(std::memory_order_acquire))
-    {
-        *surface = nullptr;
-        return Fail(E_UNEXPECTED, "frame decoded without the zero-copy handle");
-    }
-    BaleGrainParams grainParams{};
-    bool hasGrain = FilmGrain.Prepare(avFrame, m_OutputPixelFormat, outputWidth, outputHeight, grainParams);
-    HRESULT hr = S_OK;
-    try
-    {
-        hr = TryZeroCopy(avFrame, surface, framePts, hasGrain ? &grainParams : nullptr);
-    }
-    catch (...)
-    {
-        hr = winrt::to_hresult();
-        if (SUCCEEDED(hr)) hr = E_UNEXPECTED;
-    }
-    if (hr == BaleFrameDropped) return DropFrame(avFrame);
-    if (FAILED(hr))
-    {
-        *surface = nullptr;
-        return Fail(hr, hr == ZeroCopyDeclined ? "zero-copy write declined" :
-            hr == E_INVALIDARG ? "layout refused" : "GPU write or sample failed");
-    }
-    zeroCopyMissRun = 0;
-    return S_OK;
-}
-
 // Bale: staged GPU grain. swscale converts the frame into a mapped STAGING texture (NV12 for 8-bit,
 // P010 for 10-bit, the declared output); the D3D11 grain pass draws it into a pooled texture with the
 // frame's grain, or a copy moves it there when the frame has none. Any failure fails the stream.
@@ -554,7 +423,7 @@ HRESULT UncompressedVideoSampleProvider::StagedGrainFrame(AVFrame* avFrame, IDir
 
 bool UncompressedVideoSampleProvider::SetSoftwareStage(std::unique_ptr<VideoFrameProcessor> processor, int targetWidth, int targetHeight, int outputDepth)
 {
-    if (!processor || ZeroCopy || m_config.as<implementation::MediaSourceConfig>()->IsFrameGrabber) return false;
+    if (!processor || m_config.as<implementation::MediaSourceConfig>()->IsFrameGrabber) return false;
     int width = m_pAvCodecCtx->width;
     int height = m_pAvCodecCtx->height;
     auto description = av_pix_fmt_desc_get(m_pAvCodecCtx->pix_fmt);
@@ -654,22 +523,6 @@ HRESULT UncompressedVideoSampleProvider::SoftwareStageFrame(AVFrame* avFrame, ID
     }
     return S_OK;
 }
-
-// Bale: a picture outside the zero-copy buffers is never staged. It yields no sample; more than
-// 8 in a row fail the stream.
-HRESULT UncompressedVideoSampleProvider::DropFrame(AVFrame* avFrame)
-{
-    zeroCopyDropped++;
-    if (!zeroCopyDropLogged)
-    {
-        zeroCopyDropLogged = true;
-        av_log(nullptr, AV_LOG_WARNING, "Bale zero-copy: dropped a frame outside zero-copy buffers (format %d, %dx%d).\n",
-            avFrame->format, avFrame->width, avFrame->height);
-    }
-    if (++zeroCopyMissRun > 8) return Fail(ZeroCopyMissed, "more than 8 consecutive frames outside zero-copy buffers");
-    return BaleFrameDropped;
-}
-
 
 void UncompressedVideoSampleProvider::ReadFrameProperties(AVFrame* avFrame, int64_t& framePts)
 {
@@ -940,235 +793,6 @@ int UncompressedVideoSampleProvider::get_buffer2(AVCodecContext* avCodecContext,
     {
         return provider->FillLinesAndBuffer(frame->linesize, frame->data, frame->buf, frame->width, frame->height, true);
     }
-}
-
-// Bale zero-copy: only the native p1 libdav1d allocator calls this (stock libdav1d never calls
-// get_buffer2), on the thread inside avcodec_receive_frame. One bale_zc buffer holds the three
-// planes with 64-byte aligned starts/strides and 64 bytes of padding after each plane (dav1d's
-// allocator contract). Any refusal (< 0) makes dav1d use its own pool for that picture, which
-// CreateBufferFromFrame then drops (DropFrame).
-int UncompressedVideoSampleProvider::get_zero_copy_buffer(AVCodecContext* avCodecContext, AVFrame* frame, int flags)
-{
-    UNREFERENCED_PARAMETER(flags);
-    auto provider = reinterpret_cast<UncompressedVideoSampleProvider*>(avCodecContext->opaque);
-    auto handle = provider->zeroCopy.load(std::memory_order_acquire);
-    bool eightBit = frame->format == AV_PIX_FMT_YUV420P && provider->ZeroCopyEightBit;
-    if (!handle || (frame->format != AV_PIX_FMT_YUV420P10LE && !eightBit)) return AVERROR(ENOSYS);
-    if (frame->width <= 0 || frame->height <= 0 || frame->width > 16384 || frame->height > 16384) return AVERROR(EINVAL);
-
-    static constexpr size_t align = 64;
-    auto alignUp = [](size_t value) { return (value + align - 1) / align * align; };
-    size_t width = static_cast<size_t>(frame->width);
-    size_t height = static_cast<size_t>(frame->height);
-    size_t sample = eightBit ? 1 : 2;
-    size_t lumaStride = alignUp(width * sample);
-    size_t chromaStride = alignUp((width + 1) / 2 * sample);
-    size_t lumaSize = lumaStride * height;
-    size_t chromaSize = chromaStride * ((height + 1) / 2);
-    size_t offsetU = alignUp(lumaSize + align);
-    size_t offsetV = alignUp(offsetU + chromaSize + align);
-    size_t bytes = offsetV + chromaSize + align;
-
-    const auto& api = BaleZeroCopyExports::Get();
-    uint8_t* data = nullptr;
-    void* id = nullptr;
-    // Bounded: a full pool waits briefly, then fails and this picture uses dav1d's pool (dropped).
-    if (api.alloc(handle, bytes, &data, &id) != S_OK || !data || !id) return AVERROR(ENOMEM);
-    if (reinterpret_cast<uintptr_t>(data) % align)
-    {
-        api.release(id);
-        return AVERROR(EINVAL);
-    }
-    // The buffer's opaque is the bale_zc id; TryZeroCopy hands it to bale_zc_repack. Unref (from any
-    // thread, also after the handle is destroyed) returns the memory to its pool.
-    auto& live = LiveZeroCopyIds();
-    if (!live.Add(id))
-    {
-        api.release(id);
-        return AVERROR(ENOMEM);
-    }
-    frame->buf[0] = av_buffer_create(data, bytes,
-        [](void* opaque, uint8_t*)
-        {
-            LiveZeroCopyIds().Remove(opaque);
-            BaleZeroCopyExports::Get().release(opaque);
-        }, id, 0);
-    if (!frame->buf[0])
-    {
-        live.Remove(id);
-        api.release(id);
-        return AVERROR(ENOMEM);
-    }
-    frame->data[0] = data;
-    frame->data[1] = data + offsetU;
-    frame->data[2] = data + offsetV;
-    frame->linesize[0] = static_cast<int>(lumaStride);
-    frame->linesize[1] = static_cast<int>(chromaStride);
-    frame->linesize[2] = static_cast<int>(chromaStride);
-    return 0;
-}
-
-// Runs from SetUploadDevice. Any failure fails the stream (there is no staging upload).
-HRESULT UncompressedVideoSampleProvider::CreateZeroCopy(winrt::com_ptr<ID3D11Device> const& device, winrt::com_ptr<ID3D11DeviceContext> const& context)
-{
-    if (zeroCopy.load()) return S_OK;
-    if (!zeroCopyHooked)
-    {
-        av_log(nullptr, AV_LOG_WARNING, "Bale zero-copy unavailable (decoder buffer hook not installed).\n");
-        return E_UNEXPECTED;
-    }
-    const auto& api = BaleZeroCopyExports::Get();
-    if (!api.create)
-    {
-        av_log(nullptr, AV_LOG_WARNING, "Bale zero-copy unavailable (bale_gpu zero-copy ABI 1 not found).\n");
-        return E_NOINTERFACE;
-    }
-    void* handle = nullptr;
-    auto hr = api.create(device.get(), context.get(), &handle);
-    if (hr != S_OK || !handle)
-    {
-        hr = FAILED(hr) ? hr : E_UNEXPECTED;
-        av_log(nullptr, AV_LOG_WARNING, "Bale zero-copy create failed (hr=0x%08X).\n", static_cast<unsigned>(hr));
-        return hr;
-    }
-    zeroCopy.store(handle, std::memory_order_release);
-    av_log(nullptr, AV_LOG_INFO, "Bale zero-copy created (self-test passed).\n");
-    return S_OK;
-}
-
-void UncompressedVideoSampleProvider::LogZeroCopyStats(void* handle, const char* when)
-{
-    BaleZcStats stats{};
-    if (BaleZeroCopyExports::Get().stats(handle, &stats) != S_OK) return;
-    av_log(nullptr, AV_LOG_INFO, "Bale zero-copy stats (%s): frames=%u repacked=%llu buffers created=%llu live=%llu peak=%llu "
-        "pooled=%llu alloc_failures=%llu alloc_waits=%llu landing_copies=%llu direct=%u direct_grain=%u eight_bit=%u dropped=%u.\n", when, zeroCopyFrames,
-        static_cast<unsigned long long>(stats.framesRepacked), static_cast<unsigned long long>(stats.buffersCreated),
-        static_cast<unsigned long long>(stats.buffersLive), static_cast<unsigned long long>(stats.buffersPeak),
-        static_cast<unsigned long long>(stats.buffersPooled), static_cast<unsigned long long>(stats.allocFailures),
-        static_cast<unsigned long long>(stats.allocWaits), static_cast<unsigned long long>(stats.landingCopies), zeroCopyDirectFrames,
-        zeroCopyDirectGrainFrames, zeroCopyEightBitFrames, zeroCopyDropped);
-}
-
-// Permanent for this stream: from Fail (failure) or the destructor (S_OK). Callers are serialized
-// with decoding (see zeroCopy). Buffers dav1d still holds stay valid and are released into the
-// closed pool later.
-void UncompressedVideoSampleProvider::DisableZeroCopy(HRESULT hr)
-{
-    auto handle = zeroCopy.exchange(nullptr);
-    if (!handle) return;
-    LogZeroCopyStats(handle, FAILED(hr) ? "disabled" : "closed");
-    BaleZeroCopyExports::Get().destroy(handle);
-}
-
-// S_OK: the frame went out as a zero-copy sample. BaleFrameDropped: not a zero-copy picture
-// (dav1d's own pool). Any failure fails the stream: a declined write (ZeroCopyDeclined), a refused
-// layout (E_INVALIDARG) or a bale_zc error; D3D11/MF failures after a write throw.
-HRESULT UncompressedVideoSampleProvider::TryZeroCopy(AVFrame* avFrame, IDirect3DSurface* surface, int64_t& framePts, const BaleGrainParams* params)
-{
-    auto handle = zeroCopy.load(std::memory_order_acquire);
-    if (!handle) return E_UNEXPECTED;
-    auto buffer = avFrame->buf[0];
-    if (!buffer || !LiveZeroCopyIds().Contains(av_buffer_get_opaque(buffer))) return BaleFrameDropped;
-    auto refused = [&]
-    {
-        av_log(nullptr, AV_LOG_WARNING, "Bale zero-copy layout refused (format %d, %dx%d to %dx%d, strides %d/%d).\n",
-            avFrame->format, avFrame->width, avFrame->height, outputFrameWidth, outputFrameHeight,
-            avFrame->linesize[0], avFrame->linesize[1]);
-        return E_INVALIDARG;
-    };
-    // 8-bit pictures are written as P010 (samples << 8) by the direct write only; never landed.
-    bool eightBit = avFrame->format == AV_PIX_FMT_YUV420P && ZeroCopyEightBit;
-    if ((avFrame->format != AV_PIX_FMT_YUV420P10LE && !eightBit) || m_OutputPixelFormat != AV_PIX_FMT_P010LE ||
-        avFrame->width != outputWidth || avFrame->height != outputHeight) return refused();
-    if (avFrame->buf[1] || avFrame->linesize[0] <= 0 || avFrame->linesize[1] <= 0 ||
-        avFrame->linesize[1] != avFrame->linesize[2]) return refused();
-    // Whole 4-aligned texture rows: the repack reads the decoder's row padding past the picture,
-    // and dav1d's pictures are 128-aligned, so those rows are inside the buffer (fits() checks).
-    BaleZcFrame frame{};
-    frame.width = static_cast<uint32_t>(outputFrameWidth);
-    frame.height = static_cast<uint32_t>(outputFrameHeight);
-    frame.lumaStride = static_cast<uint32_t>(avFrame->linesize[0]);
-    frame.chromaStride = static_cast<uint32_t>(avFrame->linesize[1]);
-    for (int i = 0; i < 3; i++)
-    {
-        if (!avFrame->data[i] || avFrame->data[i] < buffer->data) return refused();
-        frame.offsets[i] = static_cast<uint64_t>(avFrame->data[i] - buffer->data);
-    }
-
-    const auto& api = BaleZeroCopyExports::Get();
-    auto& timing = upload->timing;
-    upload->SetOutput(outputFrameWidth, outputFrameHeight, DXGI_FORMAT_P010);
-    auto repackStart = BaleUploadTiming::Now();
-    if (timing.lastEnd) timing.Add(BaleUploadTiming::Gap, repackStart - timing.lastEnd);
-    auto picture = av_buffer_get_opaque(buffer);
-    HRESULT hr = S_FALSE;
-
-    // Direct write into the pooled texture: no landing texture, no D3D11 copy. GPU grain is
-    // applied in the same D3D12 dispatch; a bale_gpu that cannot (older, or its grain self-test
-    // failed) declines, and a 10-bit frame lands with the D3D11 grain pass instead. 8-bit pictures
-    // use bale_zc_repack_into_bits and never land.
-    if (eightBit ? api.repackIntoBits != nullptr : api.repackInto != nullptr)
-    {
-        TimeSpan position{};
-        uploadSample = upload->CreateWrittenSample(position, surface, [&](ID3D11Texture2D* texture)
-            {
-                hr = eightBit ? api.repackIntoBits(handle, picture, &frame, 8, params, texture)
-                    : api.repackInto(handle, picture, &frame, params, texture);
-                if (hr != S_OK) return false;
-                // Once per frame (frame-grabber state), and only for a frame that goes out here.
-                ReadFrameProperties(avFrame, framePts);
-                position = ConvertPosition(framePts);
-                return true;
-            });
-        if (hr == S_OK)
-        {
-            timing.EndFrame(3);
-            zeroCopyDirectFrames++;
-            if (params) zeroCopyDirectGrainFrames++;
-            if (eightBit) zeroCopyEightBitFrames++;
-            if (++zeroCopyFrames == 240) LogZeroCopyStats(handle, "steady");
-            if (!zeroCopyLogged)
-            {
-                zeroCopyLogged = true;
-                av_log(nullptr, AV_LOG_INFO, "Bale zero-copy active (direct write%s): P010 %dx%d.\n", eightBit ? ", 8-bit" : "",
-                    outputFrameWidth, outputFrameHeight);
-            }
-            return S_OK;
-        }
-        // Once per kind: a declined 10-bit frame lands below.
-        auto& declineLogged = params ? zeroCopyGrainDeclineLogged : zeroCopyDeclineLogged;
-        if (hr == S_FALSE && !eightBit && !declineLogged)
-        {
-            declineLogged = true;
-            av_log(nullptr, AV_LOG_INFO, "Bale zero-copy direct write declined%s; landing frames instead.\n",
-                params ? " with grain" : "");
-        }
-    }
-
-    // bale_zc_repack lands 10-bit pictures only: a declined (or unavailable) 8-bit write fails.
-    if (eightBit && hr == S_FALSE) return ZeroCopyDeclined;
-    void* landing = nullptr;
-    if (hr == S_FALSE) hr = api.repack(handle, picture, &frame, &landing);
-    // The buffer is live (checked above), so a declined landing fails too.
-    if (hr == S_FALSE) return ZeroCopyDeclined;
-    if (hr == E_INVALIDARG) return refused();
-    if (FAILED(hr)) return hr;
-    if (hr != S_OK || !landing) return E_UNEXPECTED;
-    timing.Add(BaleUploadTiming::Fill, BaleUploadTiming::Now() - repackStart);
-
-    // Borrowed from the handle: hold a reference while MF/D3D11 calls run below.
-    winrt::com_ptr<ID3D11Texture2D> texture;
-    texture.copy_from(static_cast<ID3D11Texture2D*>(landing));
-    ReadFrameProperties(avFrame, framePts);
-    uploadSample = upload->CreateLandedSample(texture.get(), ConvertPosition(framePts), surface, FilmGrain, params);
-    timing.EndFrame(2);
-    if (++zeroCopyFrames == 240) LogZeroCopyStats(handle, "steady");
-    if (!zeroCopyLogged)
-    {
-        zeroCopyLogged = true;
-        av_log(nullptr, AV_LOG_INFO, "Bale zero-copy active: P010 %dx%d.\n", outputFrameWidth, outputFrameHeight);
-    }
-    return S_OK;
 }
 
 void UncompressedVideoSampleProvider::CheckFrameSize(AVFrame* avFrame)
