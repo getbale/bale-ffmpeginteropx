@@ -84,6 +84,11 @@ public:
         return m_streamIndex;
     }
 
+    // Bale: a disabled stream that still receives its packets and keeps the newest ones (window), so
+    // it can take over in place (an audio track switch without a seek). Off: packets are dropped.
+    void SetShadow(bool shadow, TimeSpan window = TimeSpan{ 150000000 });
+    bool IsShadow() const { return m_isShadow; }
+
     bool IsEnabled()
     {
         return m_isEnabled;
@@ -230,6 +235,8 @@ protected:
     AVStream* m_pAvStream = NULL;
     IStreamInfo streamInfo = nullptr;
     bool m_isEnabled = false;
+    bool m_isShadow = false;
+    TimeSpan m_shadowWindow{};
     bool m_isDiscontinuous = false;
     int m_streamIndex = 0;
     INT64 m_startOffset = 0;

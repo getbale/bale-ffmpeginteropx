@@ -402,6 +402,22 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = a normal seek reports the streams' real start (the keyframe), as Media Foundation
         // requires; 0 = the requested position, as upstream.
         int baleSeekActualStart = 0;
+        // Bale: 1 = switch audio tracks in place: inactive audio tracks keep their newest packets
+        // (15 s), an audio-only switch swaps the audio provider without stopping the reader, flushing
+        // video or seeking, and the Starting requests around it are answered without a reader seek.
+        // 0 = upstream (reader flush and a normal seek).
+        int baleAudioSwitchInPlace = 0;
+        // Starting requests still answered in place after an in-place switch (Media Foundation
+        // re-requests the start at the first audio sample's time).
+        int inPlaceStartsLeft = 0;
+        TimeSpan inPlaceLastPosition{};
+        // A Starting near the playback position, deferred: done at the next sample request unless an
+        // audio switch comes first (Media Foundation sends one just before a track switch).
+        bool deferredSeekPending = false;
+        TimeSpan deferredSeekPosition{};
+        bool deferredSeekAllowFast = true;
+        bool TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args);
+        HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek, const char* why);
         int baleSubtitleSink = 0;
         // Bale: token of the app's in-band caption decoder (bale_gpu bale_cc_*, BaleCaptionSink.h);
         // video packets of H.264, HEVC and MPEG-2 streams are handed to it. 0 = off.

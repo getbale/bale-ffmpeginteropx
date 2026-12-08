@@ -777,6 +777,21 @@ namespace winrt::FFmpegInteropX::implementation
             currentAudioStreamInfo = currentAudioStream->AudioInfo();
         }
 
+        // Bale: inactive audio tracks keep their newest packets for an in-place track switch.
+        if (baleAudioSwitchInPlace > 0 && !config->IsFrameGrabber && currentAudioStream)
+        {
+            int shadows = 0;
+            for (auto& stream : audioStreams)
+            {
+                if (stream != currentAudioStream)
+                {
+                    stream->SetShadow(true);
+                    shadows++;
+                }
+            }
+            av_log(nullptr, AV_LOG_INFO, "Bale switch: in-place audio switching on (%d inactive audio tracks buffered, 15 s)\n", shadows);
+        }
+
         audioStreamInfos = audioStrInfos.GetView();
         subtitleStreamInfos = subtitleStrInfos.GetView();
         videoStreamInfos = videoStrInfos.GetView();
@@ -2849,6 +2864,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_audio_stream") { target = &baleAudioStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_ordinal") { target = &baleAudioOrdinal; minimum = 0; maximum = 65535; }
         else if (key == "bale_seek_actual_start") { target = &baleSeekActualStart; minimum = 0; maximum = 1; }
+        else if (key == "bale_audio_switch_in_place") { target = &baleAudioSwitchInPlace; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_sink") { target = &baleSubtitleSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_cc_sink") { target = &baleCcSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_av1_decoder") { target = &baleAv1Decoder; minimum = 0; maximum = 1; }
@@ -3310,6 +3326,13 @@ namespace winrt::FFmpegInteropX::implementation
             {
                 return;
             }
+            if (deferredSeekPending)
+            {
+                // No audio switch came after the Starting: do its seek now.
+                deferredSeekPending = false;
+                TimeSpan actual{};
+                SeekReader(deferredSeekPosition, actual, deferredSeekAllowFast, "deferred");
+            }
             if (config->General().ReadAheadBufferEnabled())
             {
                 m_pReader->Start();
@@ -3319,6 +3342,11 @@ namespace winrt::FFmpegInteropX::implementation
                 auto sample = currentAudioStream->GetNextSample();
                 CheckExtendDuration(sample);
                 if (baleSwitchAudioPending) BaleLogFirstSampleAfterSwitch(true, sample);
+                // Playback has moved on from an in-place switch: later Startings are real seeks again.
+                if (inPlaceStartsLeft > 0 && sample && sample.Timestamp() > inPlaceLastPosition + TimeSpan{ 20000000 })
+                {
+                    inPlaceStartsLeft = 0;
+                }
                 args.Request().Sample(sample);
             }
             else if (currentVideoStream && args.Request().StreamDescriptor() == currentVideoStream->StreamDescriptor())
@@ -3518,8 +3546,15 @@ namespace winrt::FFmpegInteropX::implementation
             return;
         }
 
+        if (baleAudioSwitchInPlace > 0 && TrySwitchAudioInPlace(args))
+        {
+            return;
+        }
+
         AheadPauseScope aheadPause(this, true);
         baleSwitchStart = std::chrono::steady_clock::now();
+        deferredSeekPending = false;
+        inPlaceStartsLeft = 0;
 
         try
         {
@@ -3582,10 +3617,7 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: without a MediaPlaybackSession, currentPosition/lastPosition never update, so the
         // stream-switch heuristic is skipped and fast seeks are backward-only (bale_fast_seek_without_session).
         bool hasSession = PlaybackSession() != nullptr;
-        bool sessionlessFastSeek = !hasSession && baleFastSeekWithoutSession > 0;
         bool isSeekBeforeStreamSwitch = hasSession && allowFastSeek && config->General().FastSeekSmartStreamSwitching() && !isFirstSeekAfterStreamSwitch && diffCurrent.count() > 0 && diffCurrent.count() < 5000000 && diffLast.count() > 0 && diffLast.count() < 10000000;
-
-        bool fastSeek = allowFastSeek && config->General().FastSeek() && currentVideoStream && (hasSession || sessionlessFastSeek) && !isFirstSeekAfterStreamSwitch;
         // Bale diagnostics: how each Starting position is handled (positions in ms).
         auto logSeek = [&](const char* decision, double ms)
         {
@@ -3593,6 +3625,36 @@ namespace winrt::FFmpegInteropX::implementation
                 static_cast<long long>(position.count() / 10000), static_cast<long long>(currentPosition.count() / 10000),
                 static_cast<long long>(lastPosition.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0, decision, ms);
         };
+        // A position far from where video is (a real user seek) is never answered in place.
+        bool nearVideo = !currentVideoStream ||
+            (position - currentVideoStream->LastSampleTimestamp < TimeSpan{ 100000000 } &&
+             currentVideoStream->LastSampleTimestamp - position < TimeSpan{ 100000000 });
+        if (baleAudioSwitchInPlace > 0 && inPlaceStartsLeft > 0 && currentAudioStream && nearVideo)
+        {
+            // After an in-place audio switch: the new track starts at the position from its buffered
+            // packets; video carries on from where it is. No reader seek.
+            inPlaceStartsLeft--;
+            inPlaceLastPosition = position;
+            deferredSeekPending = false;
+            currentAudioStream->Flush(false);
+            currentAudioStream->SkipPacketsUntilTimestamp(position);
+            actualPosition = position;
+            logSeek("in place (after an audio switch)", 0.0);
+            return S_OK;
+        }
+        if (baleAudioSwitchInPlace > 0 && !isFirstSeek && currentAudioStream &&
+            position <= currentAudioStream->LastSampleTimestamp + TimeSpan{ 5000000 } &&
+            position >= currentAudioStream->LastSampleTimestamp - TimeSpan{ 50000000 })
+        {
+            // Near the playback position: Media Foundation sends this just before a track switch.
+            // Defer the seek to the next sample request; an audio switch before it cancels it.
+            deferredSeekPending = true;
+            deferredSeekPosition = position;
+            deferredSeekAllowFast = allowFastSeek;
+            actualPosition = position;
+            logSeek("deferred (near the playback position)", 0.0);
+            return S_OK;
+        }
         if (isSeekBeforeStreamSwitch)
         {
             logSeek("skipped (before a stream switch)", 0.0);
@@ -3606,25 +3668,76 @@ namespace winrt::FFmpegInteropX::implementation
         }
         else
         {
-            lastSeek = position;
-            {
-                // Bale: decoded-ahead samples predate the seek. Callers hold `mutex`; pause clears
-                // the queue and waits for the worker to finish its current sample.
-                AheadPauseScope aheadPause(this, true);
-                auto seekStart = std::chrono::steady_clock::now();
-                auto hr = m_pReader->Seek(position, actualPosition, lastPosition, fastSeek, currentVideoStream, currentAudioStream, fastSeek && sessionlessFastSeek);
-                logSeek(fastSeek ? "fast seek" : (m_pReader->ReportActualSeekStart ? "normal seek, actual start reported" : "normal seek"),
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count());
-                av_log(nullptr, AV_LOG_INFO, "Bale seek: actual start=%lld (hr=0x%08X)\n",
-                    static_cast<long long>(actualPosition.count() / 10000), static_cast<unsigned>(hr));
-                if (fastSeek && sessionlessFastSeek && SUCCEEDED(hr))
-                {
-                    av_log(nullptr, AV_LOG_INFO, "Bale seek: sessionless fast seek target=%lld landed=%lld ms\n",
-                        static_cast<long long>(position.count() / 10000), static_cast<long long>(actualPosition.count() / 10000));
-                }
-                return hr;
-            }
+            deferredSeekPending = false;
+            inPlaceStartsLeft = 0;
+            return SeekReader(position, actualPosition, allowFastSeek, nullptr);
         }
+    }
+
+    // The reader seek of Seek (fast or normal), with its diagnostics. why: a label for a seek that is
+    // not a Starting (e.g. a deferred one), or null.
+    HRESULT FFmpegMediaSource::SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek, const char* why)
+    {
+        bool hasSession = PlaybackSession() != nullptr;
+        bool sessionlessFastSeek = !hasSession && baleFastSeekWithoutSession > 0;
+        bool fastSeek = allowFastSeek && config->General().FastSeek() && currentVideoStream && (hasSession || sessionlessFastSeek) && !isFirstSeekAfterStreamSwitch;
+        lastSeek = position;
+        // Bale: decoded-ahead samples predate the seek. Callers hold `mutex`; pause clears the queue
+        // and waits for the worker to finish its current sample.
+        AheadPauseScope aheadPause(this, true);
+        auto seekStart = std::chrono::steady_clock::now();
+        auto hr = m_pReader->Seek(position, actualPosition, lastPosition, fastSeek, currentVideoStream, currentAudioStream, fastSeek && sessionlessFastSeek);
+        av_log(nullptr, AV_LOG_INFO, "Bale seek: position=%lld after_switch=%d decision=%s%s%s ms=%.1f actual start=%lld (hr=0x%08X)\n",
+            static_cast<long long>(position.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0,
+            fastSeek ? "fast seek" : (m_pReader->ReportActualSeekStart ? "normal seek, actual start reported" : "normal seek"),
+            why ? ", " : "", why ? why : "",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count(),
+            static_cast<long long>(actualPosition.count() / 10000), static_cast<unsigned>(hr));
+        if (fastSeek && sessionlessFastSeek && SUCCEEDED(hr))
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale seek: sessionless fast seek target=%lld landed=%lld ms\n",
+                static_cast<long long>(position.count() / 10000), static_cast<long long>(actualPosition.count() / 10000));
+        }
+        return hr;
+    }
+
+    // Bale: an audio-only switch in place (bale_audio_switch_in_place): the old track becomes a
+    // buffering shadow, the new one takes over with its buffered packets. The reader keeps its
+    // position and video, its decoder and the decode-ahead queue are not touched. False when this
+    // isn't an audio-to-audio switch (the caller then switches as upstream). `mutex` is held.
+    bool FFmpegMediaSource::TrySwitchAudioInPlace(MediaStreamSourceSwitchStreamsRequestedEventArgs const& args)
+    {
+        if (!currentAudioStream || args.Request().OldStreamDescriptor() != currentAudioStream->StreamDescriptor()) return false;
+        std::shared_ptr<MediaSampleProvider> next;
+        for (auto& stream : audioStreams)
+        {
+            if (stream->StreamDescriptor() == args.Request().NewStreamDescriptor()) next = stream;
+        }
+        if (!next || next == currentAudioStream) return false;
+
+        AheadPauseScope aheadPause(this, false);
+        baleSwitchStart = std::chrono::steady_clock::now();
+        m_pReader->Stop();
+        auto previous = currentAudioStream;
+        previous->Flush(false);
+        previous->DisableStream();
+        previous->SetShadow(true);
+        next->Flush(false);
+        auto buffered = next->packetBuffer->PacketCount();
+        next->EnableStream();
+        currentAudioStream = next;
+        currentAudioStreamInfo = next->AudioInfo();
+        // The Starting just before the switch (deferred) is not needed; the ones after it are
+        // answered in place.
+        deferredSeekPending = false;
+        inPlaceStartsLeft = 3;
+        inPlaceLastPosition = previous->LastSampleTimestamp;
+        isFirstSeekAfterStreamSwitch = false;
+        baleSwitchAudioPending = true;
+        baleSwitchVideoPending = true;
+        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio stream switched in place (new track buffered packets=%zu, ms=%.1f)\n", buffered,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - baleSwitchStart).count());
+        return true;
     }
 
     void FFmpegMediaSource::OnPositionChanged(MediaPlaybackSession const& sender, IInspectable const& args)

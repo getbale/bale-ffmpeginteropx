@@ -346,6 +346,33 @@ public:
         }
     }
 
+    // Drops the oldest packets until the buffer spans at most maxDuration (packet timestamps).
+    void TrimToDuration(MediaSampleProvider* sampleProvider, TimeSpan maxDuration)
+    {
+        std::lock_guard lock(mutex);
+        while (buffer.size() > 1)
+        {
+            auto firstPacket = buffer.front();
+            auto lastPacket = buffer.back();
+            auto firstPts = firstPacket->pts != AV_NOPTS_VALUE ? firstPacket->pts : firstPacket->dts;
+            auto lastPts = lastPacket->pts != AV_NOPTS_VALUE ? lastPacket->pts : lastPacket->dts;
+            if (firstPts != AV_NOPTS_VALUE && lastPts != AV_NOPTS_VALUE &&
+                sampleProvider->ConvertDuration(lastPts - firstPts) <= maxDuration)
+            {
+                break;
+            }
+            bufferSize -= firstPacket->size;
+            buffer.pop_front();
+            av_packet_free(&firstPacket);
+        }
+    }
+
+    size_t PacketCount()
+    {
+        std::lock_guard lock(mutex);
+        return buffer.size();
+    }
+
     void DropPackets(int count)
     {
         std::lock_guard lock(mutex);

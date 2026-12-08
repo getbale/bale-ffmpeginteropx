@@ -364,6 +364,11 @@ void MediaSampleProvider::QueuePacket(AVPacket* packet)
     {
         packetBuffer->QueuePacket(packet);
     }
+    else if (m_isShadow)
+    {
+        packetBuffer->QueuePacket(packet);
+        packetBuffer->TrimToDuration(this, m_shadowWindow);
+    }
     else
     {
         av_packet_free(&packet);
@@ -390,9 +395,26 @@ void MediaSampleProvider::Flush(bool flushBuffers)
     CaptionTap.Flush();
 }
 
+void MediaSampleProvider::SetShadow(bool shadow, TimeSpan window)
+{
+    m_isShadow = shadow && !m_isEnabled;
+    m_shadowWindow = window;
+    if (m_isShadow)
+    {
+        m_pAvStream->discard = AVDISCARD_DEFAULT;
+    }
+    else if (!m_isEnabled)
+    {
+        m_pAvStream->discard = AVDISCARD_ALL;
+        packetBuffer->Flush();
+    }
+}
+
 void MediaSampleProvider::EnableStream()
 {
     DebugMessage(L"EnableStream\n");
+    // A shadow stream keeps its buffered packets when it takes over.
+    m_isShadow = false;
     m_isEnabled = true;
     m_pAvStream->discard = AVDISCARD_DEFAULT;
 

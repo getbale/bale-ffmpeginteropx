@@ -924,6 +924,37 @@ Consequence: playback resumes from the keyframe, so after a mid-play switch the 
 again instead of pausing. Fast seeks are unchanged (they already report the keyframe). Log:
 `Bale seek: actual start=N (hr=..)` after every reader seek.
 
+## In-place audio track switch
+
+`bale_audio_switch_in_place=1` (bale.96; unset = upstream) switches audio tracks without a seek.
+Upstream stops the reader and flushes every stream on SwitchStreamsRequested (decoded-ahead video
+too), and the next Starting does a normal seek back to the keyframe; on Bale's engine path (no
+`MediaPlaybackSession`) the Starting just before the switch seeks as well. Bale 0.2.1011/1013 with
+bale.92/95: video pauses for the keyframe distance (2.35 s), and Media Foundation keeps asking for
+the start at the first audio sample's time while the source answers with an earlier video
+keyframe (the loops of bale.95's `bale_seek_actual_start`, which stays off).
+
+With the key:
+- Inactive audio tracks stay demuxed and keep their newest 15 s of packets
+  (`MediaSampleProvider::SetShadow`, trimmed per packet; ~1 MB per EAC3 track, a few MB for
+  TrueHD, against the 3328 MiB app budget).
+- An audio-to-audio switch flushes only the two audio decoders: the old track becomes a buffering
+  shadow, the new one takes over with its buffered packets. The reader keeps its position; video,
+  its decoder and the decode-ahead queue are untouched.
+- A Starting within 5 s before to 0.5 s after the last audio sample (the one Media Foundation
+  sends just before a switch) is deferred: answered at once with its position, its reader seek
+  done at the next sample request unless an audio switch comes first.
+- Up to three Startings after an in-place switch (within 10 s of where video is, until audio has
+  played 2 s past them) are answered in place: the new track skips its buffered packets to the
+  position, video carries on, the actual start is the position. Anything else is a normal seek.
+
+Logs: `Bale switch: in-place audio switching on (N inactive audio tracks buffered, 15 s)`, `Bale
+switch: audio stream switched in place (new track buffered packets=N, ms=)`, `Bale seek: ...
+decision=deferred (near the playback position)|in place (after an audio switch)`, and the reader
+seek line with `, deferred` when a deferred seek runs. Measure on the console before calling it
+seamless: video keeps what Media Foundation already queued only if it doesn't flush its own
+pipeline on the restart.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
