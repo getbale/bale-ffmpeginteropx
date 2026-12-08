@@ -960,8 +960,9 @@ again (3 in-place Startings, then a normal seek to the same actual start every ~
 50 s); upstream converged in 1-2 s every time in A/B. `bale_audio_switch_next` is ignored at `1`.
 Console (Bale 0.2.1020, 2026-12-08, six mid-play switches): both same-format switches were feed
 switches with no buffering; the four mixed-format ones (E-AC-3/AC-3, 5.1/7.1) ran upstream and
-settled with at most ~1 s of buffering and no Starting loop. A feed switch after a Media Foundation
-switch (the kept shadow) is untested: both feed switches ran before the Media Foundation ones.
+settled with at most ~1 s of buffering and no Starting loop. A second run (E-AC-3 to AC-3 and AC-3 to
+another E-AC-3 through Media Foundation, then two feed switches between the E-AC-3 tracks) showed the
+track kept as a shadow across Media Foundation switches feeding a later switch with no buffering.
 
 Logs: `Bale switch: in-place audio switching on (N inactive audio tracks buffered, 15 s)`, `Bale
 switch: audio switch announced by the app`, `Bale switch: audio stream switched in place (new track
