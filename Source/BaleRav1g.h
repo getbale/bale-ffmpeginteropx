@@ -12,7 +12,6 @@
 
 extern "C"
 {
-#include <libavutil/crc.h>
 #include <libavutil/pixdesc.h>
 }
 
@@ -662,14 +661,7 @@ public:
         if (sendConfig) withConfig = WithConfig(data, size);
         const uint8_t* feed = sendConfig ? withConfig.data() : data;
         size_t feedSize = sendConfig ? withConfig.size() : size;
-        if (unitsSinceFlush < 20)
-        {
-            // Diagnostics: the zlib CRC-32 of exactly the bytes rav1g gets, to compare with the file's.
-            uint32_t crc = feed && feedSize
-                ? av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), UINT32_MAX, feed, feedSize) ^ UINT32_MAX : 0;
-            av_log(nullptr, AV_LOG_INFO, "Bale rav1g: unit %u size=%zu crc32=%08x\n", unitsSinceFlush, feedSize, crc);
-            unitsSinceFlush++;
-        }
+        if (unitsSinceFlush < 3) unitsSinceFlush++;
         auto status = api.decoderDecode(decoder, feed, feedSize, userData);
         if (status == RAV1G_STATUS_NEEDS_RECONFIGURE) return ReconfigureRequired;
         sendConfig = false;
@@ -986,7 +978,7 @@ private:
     // The container's sequence header (zero without one) and the stream's depth, from TryOpen.
     Rav1gStreamInfo openInfo{};
     int openDepth = 0;
-    // Decode diagnostics: units fed since the creation or the last flush (logged up to 20).
+    // Decode diagnostics: units fed since the creation or the last flush (the first 3 are logged).
     uint32_t unitsSinceFlush = 0;
     uint64_t deviceBytes = 0;
     // Bytes reported to the memory ledger for this decoder, 0 when none.
