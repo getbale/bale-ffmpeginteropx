@@ -958,6 +958,10 @@ track kept as a shadow. Why: on the console (Bale fde0ac07, a title with E-AC-3,
 tracks) the in-place path sounded less seamless than upstream, and one AC-3/E-AC-3 switch looped
 again (3 in-place Startings, then a normal seek to the same actual start every ~180 ms for over
 50 s); upstream converged in 1-2 s every time in A/B. `bale_audio_switch_next` is ignored at `1`.
+Console (Bale 0.2.1020, 2026-12-08, six mid-play switches): both same-format switches were feed
+switches with no buffering; the four mixed-format ones (E-AC-3/AC-3, 5.1/7.1) ran upstream and
+settled with at most ~1 s of buffering and no Starting loop; a feed switch after two Media Foundation
+switches still used the kept shadow.
 
 Logs: `Bale switch: in-place audio switching on (N inactive audio tracks buffered, 15 s)`, `Bale
 switch: audio switch announced by the app`, `Bale switch: audio stream switched in place (new track
