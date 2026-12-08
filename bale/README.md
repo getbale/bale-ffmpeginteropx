@@ -951,6 +951,14 @@ requested a sample before the switch, so the deferred seek ran, video went back 
 the shadow buffer was flushed (0–8 packets at the switch); Startings then looped. bale.97 replaces
 the guess with the app's announcement.
 
+Since bale.100 this Media Foundation in-place path needs `bale_audio_switch_in_place=2`
+(experimental). At `1` the key only keeps the shadow buffers for `bale_audio_switch_feed`, and a
+Media Foundation switch (a feed switch declined for different formats) runs as upstream, with the old
+track kept as a shadow. Why: on the console (Bale fde0ac07, a title with E-AC-3, AC-3 and 7.1
+tracks) the in-place path sounded less seamless than upstream, and one AC-3/E-AC-3 switch looped
+again (3 in-place Startings, then a normal seek to the same actual start every ~180 ms for over
+50 s); upstream converged in 1-2 s every time in A/B. `bale_audio_switch_next` is ignored at `1`.
+
 Logs: `Bale switch: in-place audio switching on (N inactive audio tracks buffered, 15 s)`, `Bale
 switch: audio switch announced by the app`, `Bale switch: audio stream switched in place (new track
 buffered packets=N, ms=)`, `Bale seek: ... decision=in place (before an announced audio switch)|in
@@ -970,7 +978,7 @@ before), -1 = error. Not possible when the two tracks deliver different formats 
 format, e.g. two E-AC-3 5.1 language tracks (the Dolby passthrough keeps Atmos per frame). `source`
 is the FFmpegMediaSource's default interface. Logs `Bale switch: audio feed switched to ordinal N
 (stream I) after T, no Media Foundation switch (buffered packets=, dropped=, ms=)` or `... not
-possible: formats differ (...)`.
+possible: formats differ (subtype Hz ch bit -> subtype Hz ch bit)`.
 
 Why: bale.98 (Bale 0.2.1017, `Bale sample:` lines) showed both streams handing over samples within
 milliseconds of every Starting, with no nulls, yet a track switch through Media Foundation stalls

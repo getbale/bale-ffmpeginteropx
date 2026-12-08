@@ -2864,7 +2864,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_audio_stream") { target = &baleAudioStream; minimum = 0; maximum = 65535; }
         else if (key == "bale_audio_ordinal") { target = &baleAudioOrdinal; minimum = 0; maximum = 65535; }
         else if (key == "bale_seek_actual_start") { target = &baleSeekActualStart; minimum = 0; maximum = 1; }
-        else if (key == "bale_audio_switch_in_place") { target = &baleAudioSwitchInPlace; minimum = 0; maximum = 1; }
+        else if (key == "bale_audio_switch_in_place") { target = &baleAudioSwitchInPlace; minimum = 0; maximum = 2; }
         else if (key == "bale_subtitle_sink") { target = &baleSubtitleSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_cc_sink") { target = &baleCcSink; minimum = 1; maximum = 999999999; }
         else if (key == "bale_av1_decoder") { target = &baleAv1Decoder; minimum = 0; maximum = 1; }
@@ -3558,7 +3558,7 @@ namespace winrt::FFmpegInteropX::implementation
             return;
         }
 
-        if (baleAudioSwitchInPlace > 0 && TrySwitchAudioInPlace(args))
+        if (baleAudioSwitchInPlace >= 2 && TrySwitchAudioInPlace(args))
         {
             return;
         }
@@ -3579,6 +3579,8 @@ namespace winrt::FFmpegInteropX::implementation
                 // A Media Foundation switch ends a wrapper-side feed swap.
                 audioOutputDescriptor = nullptr;
                 currentAudioStream->DisableStream();
+                // The old track stays available for a later feed switch.
+                if (baleAudioSwitchInPlace > 0) currentAudioStream->SetShadow(true);
                 currentAudioStream = nullptr;
                 currentAudioStreamInfo = nullptr;
             }
@@ -3643,7 +3645,7 @@ namespace winrt::FFmpegInteropX::implementation
         bool nearVideo = !currentVideoStream ||
             (position - currentVideoStream->LastSampleTimestamp < TimeSpan{ 100000000 } &&
              currentVideoStream->LastSampleTimestamp - position < TimeSpan{ 100000000 });
-        if (baleAudioSwitchInPlace > 0 && inPlaceStartsLeft > 0 && currentAudioStream && nearVideo)
+        if (baleAudioSwitchInPlace >= 2 && inPlaceStartsLeft > 0 && currentAudioStream && nearVideo)
         {
             // After an in-place audio switch: the new track starts at the position from its buffered
             // packets; video carries on from where it is. No reader seek.
@@ -3655,7 +3657,7 @@ namespace winrt::FFmpegInteropX::implementation
             logSeek("in place (after an audio switch)", 0.0);
             return S_OK;
         }
-        if (baleAudioSwitchInPlace > 0 && audioSwitchExpected && currentAudioStream && nearVideo &&
+        if (baleAudioSwitchInPlace >= 2 && audioSwitchExpected && currentAudioStream && nearVideo &&
             std::chrono::steady_clock::now() - audioSwitchExpectedAt < std::chrono::seconds(5))
         {
             // The app announced an audio switch (bale_audio_switch_next): this is the Starting Media
@@ -4036,8 +4038,9 @@ namespace winrt::FFmpegInteropX::implementation
             if (from.Subtype() != to.Subtype() || from.SampleRate() != to.SampleRate() || from.ChannelCount() != to.ChannelCount() ||
                 from.BitsPerSample() != to.BitsPerSample())
             {
-                av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switch to ordinal %d not possible: formats differ (%u Hz %u ch -> %u Hz %u ch)\n",
-                    ordinal, from.SampleRate(), from.ChannelCount(), to.SampleRate(), to.ChannelCount());
+                av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switch to ordinal %d not possible: formats differ (%s %u Hz %u ch %u bit -> %s %u Hz %u ch %u bit)\n",
+                    ordinal, winrt::to_string(from.Subtype()).c_str(), from.SampleRate(), from.ChannelCount(), from.BitsPerSample(),
+                    winrt::to_string(to.Subtype()).c_str(), to.SampleRate(), to.ChannelCount(), to.BitsPerSample());
                 return 1;
             }
         }
@@ -4078,7 +4081,8 @@ namespace winrt::FFmpegInteropX::implementation
     void FFmpegMediaSource::ExpectAudioSwitch()
     {
         std::lock_guard lock(mutex);
-        if (isClosed || baleAudioSwitchInPlace <= 0) return;
+        // Only the experimental in-place Media Foundation switch (2) uses the announcement.
+        if (isClosed || baleAudioSwitchInPlace < 2) return;
         audioSwitchExpected = true;
         audioSwitchExpectedAt = std::chrono::steady_clock::now();
         av_log(nullptr, AV_LOG_INFO, "Bale switch: audio switch announced by the app\n");

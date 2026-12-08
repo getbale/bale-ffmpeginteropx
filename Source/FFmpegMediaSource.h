@@ -402,10 +402,11 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = a normal seek reports the streams' real start (the keyframe), as Media Foundation
         // requires; 0 = the requested position, as upstream.
         int baleSeekActualStart = 0;
-        // Bale: 1 = switch audio tracks in place: inactive audio tracks keep their newest packets
-        // (15 s), an audio-only switch swaps the audio provider without stopping the reader, flushing
-        // video or seeking, and the Starting requests around it are answered without a reader seek.
-        // 0 = upstream (reader flush and a normal seek).
+        // Bale: 1 = inactive audio tracks keep their newest packets (15 s) for bale_audio_switch_feed;
+        // a Media Foundation track switch runs as upstream (reader flush and a normal seek).
+        // 2 = experimental: also answer a Media Foundation audio switch in place (no reader seek, the
+        // Startings around it answered without one; loops on some titles, see bale/README.md).
+        // 0 = upstream.
         int baleAudioSwitchInPlace = 0;
         // Starting requests still answered in place after an in-place switch (Media Foundation
         // re-requests the start at the first audio sample's time).
