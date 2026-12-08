@@ -963,6 +963,10 @@ switches with no buffering; the four mixed-format ones (E-AC-3/AC-3, 5.1/7.1) ra
 settled with at most ~1 s of buffering and no Starting loop. A second run (E-AC-3 to AC-3 and AC-3 to
 another E-AC-3 through Media Foundation, then two feed switches between the E-AC-3 tracks) showed the
 track kept as a shadow across Media Foundation switches feeding a later switch with no buffering.
+Bale (0.2.1021) sets `bale_audio_switch_in_place=1` on every direct-play open by default and calls
+`bale_audio_switch_feed` off the UI thread (it takes the source mutex). Also seen there: two DTS 5.1
+tracks (decoded to float) feed-switch; DTS 7.1 (PCM16) to TrueHD 7.1 (PCM32), FLAC and AC-3 decline
+and switch through Media Foundation.
 
 Logs: `Bale switch: in-place audio switching on (N inactive audio tracks buffered, 15 s)`, `Bale
 switch: audio switch announced by the app`, `Bale switch: audio stream switched in place (new track
