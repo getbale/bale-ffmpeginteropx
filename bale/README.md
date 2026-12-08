@@ -900,6 +900,15 @@ A switch at position 0 before playback starts loops on Starting requests (bale.9
 avoids. An index that isn't an audio stream is ignored. Logs `Bale audio: open with stream N as the
 default track|ignored, not an audio stream (best stream N)`.
 
+`bale_audio_ordinal=<N>` (bale.94; 0..65535) chooses the same way by ordinal, for apps that know
+tracks only in demux order: the N-th audio stream (0-based), counting every `AVMEDIA_TYPE_AUDIO`
+stream in `AVFormatContext` order, also one the wrapper can't open. It applies when
+`bale_audio_stream` is unset. Out of range is ignored (`Bale audio: open with audio ordinal N
+ignored, out of range; audio streams: M`); otherwise `... as the default track: stream I (best
+stream B)`. If the chosen stream can't be opened (no decoder), it isn't in the track list, the
+first opened audio track plays as without a choice, and `Bale audio: chosen stream I did not open`
+is logged. Ordinals in the track list then shift: count from the container, not from AudioTracks.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a

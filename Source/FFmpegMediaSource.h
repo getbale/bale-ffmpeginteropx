@@ -396,6 +396,9 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: the audio stream (AVStream index) to open as the default track instead of FFmpeg's
         // best stream, so the app need not switch tracks right after open. -1 = FFmpeg's choice.
         int baleAudioStream = -1;
+        // Bale: the same choice by ordinal: the N-th audio stream in demux order (0-based, counting
+        // every AVMEDIA_TYPE_AUDIO stream, decodable or not). Used when bale_audio_stream is unset.
+        int baleAudioOrdinal = -1;
         int baleSubtitleSink = 0;
         // Bale: token of the app's in-band caption decoder (bale_gpu bale_cc_*, BaleCaptionSink.h);
         // video packets of H.264, HEVC and MPEG-2 streams are handed to it. 0 = off.
