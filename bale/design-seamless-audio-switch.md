@@ -38,6 +38,10 @@ So the fix is to avoid the Media Foundation switch: for a track of the same form
 feeds the selected audio stream from the other track (`bale_audio_switch_feed`, bale.99), and only
 a format change goes through Media Foundation. Stages 2-3 below matter only for that case.
 
+Console result (Bale 0.2.1019, two E-AC-3 5.1 tracks, 2026-12-08): both directions mid-play
+stayed `playing` with no buffering. Still open: a listening check for gaps or clicks, an Atmos
+title, and switches between different formats.
+
 ## Stages
 
 1. **bale.96/97, in-place switch (shipped, opt-in `bale_audio_switch_in_place`).** bale.96 guessed
