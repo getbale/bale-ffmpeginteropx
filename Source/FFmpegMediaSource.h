@@ -520,6 +520,10 @@ namespace winrt::FFmpegInteropX::implementation
         std::chrono::steady_clock::time_point baleSwitchStart{};
         bool baleSwitchAudioPending = false;
         bool baleSwitchVideoPending = false;
+        // Bale diagnostics: sample hand-offs logged after each Starting (stream, timestamp or null).
+        int baleSampleLogLeft = 0;
+        std::chrono::steady_clock::time_point baleStartingAt{};
+        void BaleLogSampleHandoff(const char* stream, MediaStreamSample const& sample, bool enabled);
         void BaleLogFirstSampleAfterSwitch(bool audio, MediaStreamSample const& sample);
 
         int lastDurationExtension = 0;

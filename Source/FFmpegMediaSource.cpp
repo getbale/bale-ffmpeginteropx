@@ -3215,6 +3215,12 @@ namespace winrt::FFmpegInteropX::implementation
             return;
         }
         MediaStreamSourceStartingRequest request = args.Request();
+        // Bale diagnostics: log the sample hand-offs that follow this Starting.
+        baleSampleLogLeft = 40;
+        baleStartingAt = std::chrono::steady_clock::now();
+        av_log(nullptr, AV_LOG_INFO, "Bale starting: position=%lld audio_enabled=%d video_enabled=%d\n",
+            request.StartPosition() ? static_cast<long long>(request.StartPosition().Value().count() / 10000) : -1LL,
+            currentAudioStream && currentAudioStream->IsEnabled() ? 1 : 0, currentVideoStream && currentVideoStream->IsEnabled() ? 1 : 0);
         AheadPauseScope aheadPause(this, false);
 
         try
@@ -3335,6 +3341,7 @@ namespace winrt::FFmpegInteropX::implementation
                 auto sample = currentAudioStream->GetNextSample();
                 CheckExtendDuration(sample);
                 if (baleSwitchAudioPending) BaleLogFirstSampleAfterSwitch(true, sample);
+                if (baleSampleLogLeft > 0) BaleLogSampleHandoff("audio", sample, currentAudioStream->IsEnabled());
                 // Playback has moved on from an in-place switch: later Startings are real seeks again.
                 if (inPlaceStartsLeft > 0 && sample && sample.Timestamp() > inPlaceLastPosition + TimeSpan{ 20000000 })
                 {
@@ -3356,6 +3363,7 @@ namespace winrt::FFmpegInteropX::implementation
                 }
                 CheckExtendDuration(sample);
                 if (baleSwitchVideoPending) BaleLogFirstSampleAfterSwitch(false, sample);
+                if (baleSampleLogLeft > 0) BaleLogSampleHandoff("video", sample, currentVideoStream->IsEnabled());
                 args.Request().Sample(sample);
                 // Count actual MSS handoffs, not samples merely prepared by decode-ahead.
                 if (baleD3d11Upload > 0 && uploadSamplesIssued < 3 && sample)
@@ -3377,6 +3385,9 @@ namespace winrt::FFmpegInteropX::implementation
             }
             else
             {
+                // A stream that is neither the current audio nor video (e.g. a deselected track):
+                // MediaStreamSource reads null as its end.
+                if (baleSampleLogLeft > 0) BaleLogSampleHandoff("other", nullptr, false);
                 args.Request().Sample(nullptr);
             }
         }
@@ -3389,6 +3400,14 @@ namespace winrt::FFmpegInteropX::implementation
 
     // Bale diagnostics: when the first audio and video sample after a stream switch were handed to
     // Media Foundation, and at which position (ms).
+    void FFmpegMediaSource::BaleLogSampleHandoff(const char* stream, MediaStreamSample const& sample, bool enabled)
+    {
+        baleSampleLogLeft--;
+        av_log(nullptr, AV_LOG_INFO, "Bale sample: %s %s%lld enabled=%d ms=%.1f after Starting\n", stream,
+            sample ? "ts=" : "null", sample ? static_cast<long long>(sample.Timestamp().count() / 10000) : 0LL, enabled ? 1 : 0,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - baleStartingAt).count());
+    }
+
     void FFmpegMediaSource::BaleLogFirstSampleAfterSwitch(bool audio, MediaStreamSample const& sample)
     {
         (audio ? baleSwitchAudioPending : baleSwitchVideoPending) = false;
