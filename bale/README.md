@@ -978,6 +978,10 @@ milliseconds of every Starting, with no nulls, yet a track switch through Media 
 up). The stall is Media Foundation's own restart, which no source-side handling of the Startings
 removes; avoiding the Media Foundation switch does.
 
+Console (Bale 0.2.1019, two E-AC-3 5.1 language tracks, as Bale reported, 2026-12-08): both
+directions mid-play stayed `playing` with no buffering in 0.5 s samples; `buffered packets` was 0-3
+(the reader's read-ahead past the continue point; the next packets are read on demand).
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
