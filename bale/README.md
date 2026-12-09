@@ -969,6 +969,13 @@ made Media Foundation rebuild its pipeline itself (1.5-2.5 s). Declaring one typ
 declared change altogether. Untested: whether the decoder and the passthrough output follow a
 channel-count change inside the bitstream (5.1 packets on a stream declared 7.1), and Atmos.
 
+Console (Bale 0.2.x with bale.103, `dolbytype=2`, 2026-12-09, the same title with E-AC-3 7.1,
+E-AC-3 5.1 x2 and AC-3 5.1): all four tracks declared E-AC-3 8 ch; AC-3 5.1 to E-AC-3 5.1,
+E-AC-3 to AC-3, AC-3 5.1 to E-AC-3 7.1, 7.1 to 5.1 and 5.1 to 7.1 were all feed switches (~1 ms,
+no Media Foundation switch), with no buffering, no engine seek and no Start; open on an AC-3
+track declared 8 ch plays, seeks resume in under 1 s, 0 missed frames. Not yet checked:
+listening (channel placement, the TV/AVR input indicator) and an Atmos title.
+
 ### One media type for every decoded track (experiment)
 
 `bale_pcm_uniform_type=1` (0..1, unset = the codec's own format, as upstream; ignored with stereo
