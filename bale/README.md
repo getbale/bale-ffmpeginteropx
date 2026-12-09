@@ -924,7 +924,12 @@ audio samples exactly at the start, 2204000 ms) and Media Foundation still re-se
 position ~200 times in 12 s, instead of recovering, so the key was retired in bale.107 (accepted
 and ignored). Since bale.107 every `Bale seek:` line from a reader seek ends with
 `since last start: video=N to T audio=N to T null=N`, the samples handed over since the previous
-Starting, to show which stream Media Foundation stops on. For AC-3 and E-AC-3 tracks,
+Starting, to show which stream Media Foundation stops on. First result (bale.107, Bale with the
+Media Engine's last 64 events): no engine event during a 20 s loop (only `formatchange` at the
+switch), 214 Startings every ~67 ms at one position, and before each one Media Foundation had
+taken video and audio up to ~1 s past the start (48 video and 63 E-AC-3 samples, the same every
+time). So the pipeline prerolls fully and restarts when it should start the clock: the E-AC-3
+decoder or audio renderer is the likely cause, not the source. For AC-3 and E-AC-3 tracks,
 `bale_dolby_uniform_type=1` avoids the Media Foundation switch, and with it this loop.
 
 ## Audio track switch
