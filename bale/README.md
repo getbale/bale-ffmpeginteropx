@@ -952,6 +952,35 @@ continue point; the next packets are read on demand). Declined switches (E-AC-3/
 7.1 PCM16 to TrueHD 7.1 PCM32, FLAC) converged with at most ~1 s of buffering and no Starting loop.
 Bale sets the key on every direct-play open by default since 0.2.1021.
 
+### One media type for every Dolby track (experiment)
+
+`bale_dolby_uniform_type` (bale.103; 0..2, unset = each track's own type; needs
+`bale_system_decoder_dolby=1`) declares every AC-3/E-AC-3 track to Media Foundation with the same
+media type, so `bale_audio_switch_feed` accepts a switch between them (it compares subtype, sample
+rate, channels and bits) and the selected stream's decoder keeps running. 1 = AC-3 tracks are
+declared as E-AC-3; 2 = also with the largest channel count among the file's Dolby tracks. The
+packets are unchanged. Logs `Bale audio: Dolby stream N declared as E-AC-3 C ch (own: X C ch)`.
+
+Why: the custom media source test (bale.9003, Bale test build 0.2.9003.1, one HEVC title with
+E-AC-3 7.1, E-AC-3 5.1 and AC-3 5.1 tracks) showed Media Foundation taking an in-band switch from
+E-AC-3 5.1 to AC-3 5.1 seamlessly (3 of 3), because the running E-AC-3 decoder also decodes AC-3,
+while any declared type the running decoder doesn't fit (AC-3 to E-AC-3, any channel-count change)
+made Media Foundation rebuild its pipeline itself (1.5-2.5 s). Declaring one type avoids the
+declared change altogether. Untested: whether the decoder and the passthrough output follow a
+channel-count change inside the bitstream (5.1 packets on a stream declared 7.1), and Atmos.
+
+### One media type for every decoded track (experiment)
+
+`bale_pcm_uniform_type=1` (0..1, unset = the codec's own format, as upstream; ignored with stereo
+downmix) outputs every decoded audio track (DTS, TrueHD, FLAC, PCM, ...) as float32, 48 kHz, 7.1:
+the resampler maps the track's channels onto 7.1 (others silent) and converts other rates, so every
+decoded track has the same media type and `bale_audio_switch_feed` can switch between them. A switch
+between a Dolby passthrough track and a decoded one still changes the type. Rate conversion sizes
+its output for the resampler's sample count and derives the duration from it (upstream never
+converts the rate). Cost: 8 channels of float at 48 kHz (1.5 MB/s) and a resampler pass per frame
+on the CPU, for the one playing track. Logs `Bale audio: decoded stream N output as float 48000 Hz 8
+ch (own: R Hz C ch)`.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a

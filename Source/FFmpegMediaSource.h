@@ -388,6 +388,14 @@ namespace winrt::FFmpegInteropX::implementation
         int baleFastSeekWithoutSession = 0;
         // 1 = AC-3/E-AC-3 packets go undecoded to the system Dolby decoder (keeps E-AC-3 JOC/Atmos).
         int baleSystemDecoderDolby = 0;
+        // Bale (with bale_system_decoder_dolby): declare every AC-3/E-AC-3 track with one media type, so
+        // bale_audio_switch_feed can switch between them without a Media Foundation switch (the E-AC-3
+        // decoder also decodes AC-3). 1 = subtype E-AC-3 for AC-3 tracks too; 2 = also the largest
+        // channel count of the file's Dolby tracks. 0 = each track's own type.
+        int baleDolbyUniformType = 0;
+        // Bale: 1 = every decoded audio track is output as float32, 48 kHz, 7.1, so the feed switch
+        // covers switches between decoded tracks (DTS, TrueHD, FLAC, PCM). 0 = the codec's format.
+        int balePcmUniformType = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.
         int baleSubtitleStream = -1;
