@@ -1027,7 +1027,7 @@ Opus (bale.105, a title with four Opus 5.1 tracks): each output as float 48000 H
 Hz 6 ch), four Opus to Opus switches were feed switches with no buffering; seek and pause/resume
 fine.
 
-## TrueHD decoder in bale_gpu (untested)
+## TrueHD decoder in bale_gpu
 
 `bale_truehd_decoder=1` (0..1, unset = FFmpeg's `truehd` decoder, as upstream) decodes Dolby TrueHD
 streams with `bale_truehd_*` ABI 1 in Bale's `bale_gpu.dll` (the Rust `truehd` crate, see
@@ -1043,8 +1043,10 @@ format-change path. `FFmpegAudioFilters` are not applied on this path.
 
 Logs `Bale audio: TrueHD stream N decoded by bale_gpu (max C ch)`, or, when the exports are
 missing, the ABI is not 1 or `create` fails, `Bale audio: TrueHD stream N: bale_gpu decoder
-unavailable (reason), FFmpeg decodes` and FFmpeg decodes as before. Not yet run on the console:
-it needs a Bale release whose `bale_gpu` exports ABI 1.
+unavailable (reason), FFmpeg decodes` and FFmpeg decodes as before. Console (Bale 0.2.9016.0, 2026-12-09): both Atmos
+films with `bale_pcm_uniform_type=1`, start, seeks, Media Foundation and feed switches to and from
+TrueHD with no stalls, first audio sample at the video position; whole-process CPU 0.145 cores against
+0.189 with FFmpeg (one reading each). Lip sync by ear, TrueHD without Atmos and 96 kHz not yet checked.
 
 ## In-band caption packet tap
 
