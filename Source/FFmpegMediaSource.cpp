@@ -3935,7 +3935,7 @@ namespace winrt::FFmpegInteropX::implementation
         currentAudioStream = next;
         currentAudioStreamInfo = next->AudioInfo();
         av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (format change=%d, buffered packets=%zu, dropped=%zu, ms=%.1f)\n",
-            ordinal, index, formatChanged ? 1 : 0, static_cast<long long>(continueAt.count() / 10000), buffered, dropped,
+            ordinal, index, static_cast<long long>(continueAt.count() / 10000), formatChanged ? 1 : 0, buffered, dropped,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         return 0;
     }
