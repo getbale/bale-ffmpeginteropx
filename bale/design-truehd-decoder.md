@@ -35,9 +35,22 @@ So the 7.1 decode costs about 2.5% of one core here, close to FFmpeg. Against th
 the console. Not tested yet: TrueHD without Atmos, 5.1 film tracks and 96 kHz (none in the library so
 far), and the decoder on Windows/the console.
 
+## Console (2026-12-09)
+
+Decode benchmark app (Rust UWP, `truehd` 0.8.1, Bale's FFmpeg 9.1, one thread each, 3 runs, median):
+
+| Track | `truehd` crate | FFmpeg |
+|---|---|---|
+| Film A, Atmos 7.1 | 37x real time, 26.6 ms CPU per audio s | 90x, 11.2 ms |
+| Film B, Atmos 7.1 | 34x, 29.2 ms | 69x, 14.3 ms |
+
+Per-channel hashes equal FFmpeg's and the Linux run's, on both films and the 5.1 fixture. The crate
+costs about 3% of one console core for 7.1, FFmpeg about 1.3%; neither adds measurable app memory.
+The crate's pending speed work (truehdd#42) would roughly halve its time.
+
 ## Plan
 
-1. Console speed: a TrueHD mode in the decode benchmark app (CPU per second of audio, idle state).
+1. Console speed: done (above).
 2. Integration: the decoder in Bale's Rust `bale_gpu.dll` behind a small C interface; the fork routes
    TrueHD packets to it behind an opt-in key (e.g. `bale_truehd_decoder=1`) and outputs the uniform
    decoded-PCM type, so track switches stay seamless. Unset, FFmpeg decodes as now. (The fork's project
