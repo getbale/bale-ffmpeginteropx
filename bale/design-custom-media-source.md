@@ -150,8 +150,9 @@ event with its HRESULT, the first sample after each start and after a switch, th
 
 ## Last CI dry run
 
-- Run 48199731128, commit `59646ac`, version `2.1.0-bale.9001`, `publish=false`: success, no
-  compiler warnings from the new code. Not published; the next dry run uses 9002.
+- Run 48200282958, commit `cd3b234` (log argument order fix from review), version
+  `2.1.0-bale.9002`, `publish=false`: success. Earlier: run 48199731128 on `59646ac` (9001).
+  Not published; the next dry run uses 9003.
 
 ## Console test plan
 
