@@ -122,7 +122,9 @@ public:
 
             BaleFlacBlock block{};
             auto result = api.decode(flacHandle, avPacket->data, static_cast<size_t>(avPacket->size), &block);
-            int64_t packetPts = avPacket->pts;
+            // GetNextPacket's pts falls back to the dts after a seek and to the previous packet's end,
+            // as FFmpeg's decode path does.
+            int64_t packetPts = pts;
             av_packet_free(&avPacket);
 
             if (result == BALE_FLAC_E_FORMAT)
