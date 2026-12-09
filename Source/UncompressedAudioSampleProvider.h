@@ -33,6 +33,8 @@ public:
         winrt::FFmpegInteropX::MediaSourceConfig const& config,
         int streamIndex);
     virtual HRESULT CreateBufferFromFrame(IBuffer* pBuffer, IDirect3DSurface* surface, AVFrame* avFrame, int64_t& framePts, int64_t& frameDuration) override;
+    virtual HRESULT CreateNextSampleBuffer(IBuffer* pBuffer, int64_t& samplePts, int64_t& sampleDuration, IDirect3DSurface* surface) override;
+    virtual void Flush(bool flushBuffers) override;
     winrt::Windows::Media::Core::IMediaStreamDescriptor CreateStreamDescriptor() override;
     void SetMediaEncodingProperties(AVSampleFormat format, const AVChannelLayout& channelLayout, int sampleRate, winrt::Windows::Media::MediaProperties::AudioEncodingProperties& encodingProperties);
     HRESULT CheckFormatChanged(AVSampleFormat format, const AVChannelLayout& channelLayout, int sampleRate);
@@ -40,6 +42,9 @@ public:
     // Bale (bale_pcm_uniform_type): 1 = always output float32, 48 kHz, 7.1 (missing channels silent),
     // so every decoded track has the same media type. Set before Initialize. 0 = the codec's format.
     int UniformPcm = 0;
+    // Bale (bale_swr): 1 = convert in bale_gpu (bale_swr_* ABI 1) when it takes the conversion,
+    // else swresample. Set before Initialize. 0 = swresample (upstream).
+    int UseBaleSwr = 0;
 
 
 private:
@@ -55,5 +60,17 @@ private:
     int bytesPerSample = 0;
     bool needsUpdateResampler = false;
     bool useResampler = false;
+
+    // Bale (bale_swr): the context replaces m_pSwrCtx while set. It can hold output back, so its
+    // output is stamped from a running clock: anchor (stream time base) + emitted frames at outSampleRate.
+    HRESULT CreateBufferFromBaleSwr(IBuffer* pBuffer, AVFrame* avFrame, int64_t& framePts, int64_t& frameDuration);
+    HRESULT CreateBufferFromBaleSwrTail(IBuffer* pBuffer, int64_t& framePts, int64_t& frameDuration);
+    void DestroyBaleSwr();
+    void* baleSwrCtx = nullptr;
+    bool baleSwrAnchored = false;
+    bool baleSwrDrained = false;
+    bool baleSwrLogged = false;
+    int64_t baleSwrAnchorPts = 0;
+    int64_t baleSwrEmittedFrames = 0;
 };
 

@@ -24,6 +24,7 @@
 #include "NativeBufferFactory.h"
 #include "AudioFilterFactory.h"
 #include "AvCodecContextHelpers.h"
+#include "BaleSwr.h"
 
 extern "C"
 {
@@ -194,7 +195,54 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
 {
     HRESULT hr = S_OK;
 
+    // Bale (bale_swr): a new format starts a new context. Output it still held is dropped (at most
+    // ~40 ms at a format change) and the next frame re-anchors the clock.
+    DestroyBaleSwr();
+
     useResampler = av_channel_layout_compare(&inChannelLayout, &outChannelLayout) || inSampleRate != outSampleRate || inSampleFormat != outSampleFormat;
+    if (useResampler && UseBaleSwr > 0)
+    {
+        auto& api = BaleSwrExports::Get();
+        BaleSwrParams params{};
+        const char* reason = api.unavailableReason;
+        int32_t result = BALE_SWR_E_UNSUPPORTED;
+        if (api.Available())
+        {
+            if (BaleSwrExports::FillParams(inSampleFormat, inChannelLayout, inSampleRate, outSampleFormat, outChannelLayout, outSampleRate, params))
+            {
+                result = api.create(&params, &baleSwrCtx);
+                if (result != BALE_SWR_OK)
+                {
+                    baleSwrCtx = nullptr;
+                }
+            }
+        }
+        if (baleSwrCtx)
+        {
+            if (!baleSwrLogged)
+            {
+                baleSwrLogged = true;
+                av_log(nullptr, AV_LOG_INFO, "Bale audio: bale_swr converts (%d ch %d Hz -> %d ch %d Hz)\n",
+                    inChannelLayout.nb_channels, inSampleRate, outChannelLayout.nb_channels, outSampleRate);
+            }
+            OutputDebugStringW(L"Using bale_swr audio converter.\r\n");
+            needsUpdateResampler = false;
+            return S_OK;
+        }
+        if (!baleSwrLogged)
+        {
+            baleSwrLogged = true;
+            if (reason)
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale audio: bale_swr unavailable (%s), swresample converts\n", reason);
+            }
+            else
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale audio: bale_swr unavailable (create failed %d), swresample converts\n", result);
+            }
+        }
+    }
+
     if (useResampler)
     {
         OutputDebugStringW(L"Using audio resampler.\r\n");
@@ -240,6 +288,163 @@ UncompressedAudioSampleProvider::~UncompressedAudioSampleProvider()
 {
     // Free 
     swr_free(&m_pSwrCtx);
+    DestroyBaleSwr();
+}
+
+void UncompressedAudioSampleProvider::DestroyBaleSwr()
+{
+    if (baleSwrCtx)
+    {
+        BaleSwrExports::Get().destroy(baleSwrCtx);
+        baleSwrCtx = nullptr;
+    }
+    baleSwrAnchored = false;
+    baleSwrEmittedFrames = 0;
+}
+
+void UncompressedAudioSampleProvider::Flush(bool flushBuffers)
+{
+    UncompressedSampleProvider::Flush(flushBuffers);
+
+    // Bale (bale_swr): a seek or switch drops the held output; the next frame re-anchors the clock.
+    if (baleSwrCtx)
+    {
+        BaleSwrExports::Get().reset(baleSwrCtx);
+    }
+    baleSwrAnchored = false;
+    baleSwrEmittedFrames = 0;
+    baleSwrDrained = false;
+}
+
+HRESULT UncompressedAudioSampleProvider::CreateNextSampleBuffer(IBuffer* pBuffer, int64_t& samplePts, int64_t& sampleDuration, IDirect3DSurface* surface)
+{
+    if (baleSwrDrained)
+    {
+        // Bale (bale_swr): the tail went out after the end of stream; stay at the end until a flush.
+        return S_FALSE;
+    }
+
+    HRESULT hr = UncompressedSampleProvider::CreateNextSampleBuffer(pBuffer, samplePts, sampleDuration, surface);
+    if (hr == S_FALSE && baleSwrCtx)
+    {
+        // Bale (bale_swr): end of stream; hand out the output it still holds as one last sample.
+        baleSwrDrained = true;
+        if (CreateBufferFromBaleSwrTail(pBuffer, samplePts, sampleDuration) == S_OK)
+        {
+            hr = S_OK;
+        }
+    }
+    return hr;
+}
+
+HRESULT UncompressedAudioSampleProvider::CreateBufferFromBaleSwr(IBuffer* pBuffer, AVFrame* avFrame, int64_t& framePts, int64_t& frameDuration)
+{
+    auto& api = BaleSwrExports::Get();
+    auto timeBase = m_pAvStream->time_base;
+
+    if (!baleSwrAnchored)
+    {
+        // The first frame after create/reset is output frame 0. Keep upstream's gapless start-offset
+        // compensation: it moves a first frame stamped 0 to start_time when its decoded duration
+        // matches (compared at the input rate, since the output is held back here).
+        int64_t anchor = avFrame->best_effort_timestamp != AV_NOPTS_VALUE ? avFrame->best_effort_timestamp : framePts;
+        auto inputDuration = (long long)avFrame->nb_samples * timeBase.den / ((long long)inSampleRate * timeBase.num);
+        if (anchor == 0 && m_startOffset > 0 && inputDuration != frameDuration && (m_pAvStream->start_time + inputDuration) == frameDuration)
+        {
+            anchor = m_pAvStream->start_time;
+        }
+        baleSwrAnchorPts = anchor;
+        baleSwrEmittedFrames = 0;
+        baleSwrAnchored = true;
+    }
+
+    uint32_t capacity = api.outFramesMax(baleSwrCtx, static_cast<uint32_t>(avFrame->nb_samples));
+    if (capacity == 0)
+    {
+        capacity = 1;
+    }
+    uint8_t** resampledData = nullptr;
+    int aBufferSize = av_samples_alloc_array_and_samples(&resampledData, NULL, outChannelLayout.nb_channels, static_cast<int>(capacity), outSampleFormat, 0);
+    if (aBufferSize < 0)
+    {
+        return E_OUTOFMEMORY;
+    }
+
+    uint32_t written = 0;
+    auto result = api.convert(baleSwrCtx, (const uint8_t* const*)avFrame->extended_data, static_cast<uint32_t>(avFrame->nb_samples),
+        resampledData[0], capacity, &written);
+    if (result != BALE_SWR_OK)
+    {
+        free_resample_buffer(resampledData);
+        return E_FAIL;
+    }
+    if (written == 0)
+    {
+        // The converter is filling (it holds up to ~40 ms): no sample for this frame, decode the next.
+        free_resample_buffer(resampledData);
+        return BaleFrameDropped;
+    }
+
+    auto size = min(static_cast<unsigned int>(aBufferSize), (unsigned int)(written * outChannelLayout.nb_channels * bytesPerSample));
+    *pBuffer = NativeBuffer::NativeBufferFactory::CreateNativeBuffer(resampledData[0], size, free_resample_buffer, resampledData);
+
+    AVRational outRate{ 1, outSampleRate };
+    auto start = av_rescale_q(baleSwrEmittedFrames, outRate, timeBase);
+    baleSwrEmittedFrames += written;
+    auto end = av_rescale_q(baleSwrEmittedFrames, outRate, timeBase);
+    framePts = baleSwrAnchorPts + start;
+    frameDuration = (std::max)(end - start, (int64_t)1);
+    return S_OK;
+}
+
+HRESULT UncompressedAudioSampleProvider::CreateBufferFromBaleSwrTail(IBuffer* pBuffer, int64_t& framePts, int64_t& frameDuration)
+{
+    auto& api = BaleSwrExports::Get();
+    if (!baleSwrAnchored)
+    {
+        return S_FALSE;
+    }
+    auto buffered = api.bufferedOutFrames(baleSwrCtx);
+    if (buffered == 0 || buffered > INT_MAX)
+    {
+        return S_FALSE;
+    }
+
+    uint8_t** resampledData = nullptr;
+    int aBufferSize = av_samples_alloc_array_and_samples(&resampledData, NULL, outChannelLayout.nb_channels, static_cast<int>(buffered), outSampleFormat, 0);
+    if (aBufferSize < 0)
+    {
+        return E_OUTOFMEMORY;
+    }
+
+    uint32_t capacity = static_cast<uint32_t>(buffered);
+    uint32_t total = 0;
+    auto frameBytes = outChannelLayout.nb_channels * bytesPerSample;
+    while (total < capacity)
+    {
+        uint32_t written = 0;
+        if (api.flush(baleSwrCtx, resampledData[0] + (size_t)total * frameBytes, capacity - total, &written) != BALE_SWR_OK || written == 0)
+        {
+            break;
+        }
+        total += written;
+    }
+    if (total == 0)
+    {
+        free_resample_buffer(resampledData);
+        return S_FALSE;
+    }
+
+    *pBuffer = NativeBuffer::NativeBufferFactory::CreateNativeBuffer(resampledData[0], total * frameBytes, free_resample_buffer, resampledData);
+
+    auto timeBase = m_pAvStream->time_base;
+    AVRational outRate{ 1, outSampleRate };
+    auto start = av_rescale_q(baleSwrEmittedFrames, outRate, timeBase);
+    baleSwrEmittedFrames += total;
+    auto end = av_rescale_q(baleSwrEmittedFrames, outRate, timeBase);
+    framePts = baleSwrAnchorPts + start;
+    frameDuration = (std::max)(end - start, (int64_t)1);
+    return S_OK;
 }
 
 HRESULT UncompressedAudioSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer, IDirect3DSurface* surface, AVFrame* avFrame, int64_t& framePts, int64_t& frameDuration)
@@ -253,6 +458,11 @@ HRESULT UncompressedAudioSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer,
     if (SUCCEEDED(hr) && needsUpdateResampler)
     {
         UpdateResampler();
+    }
+
+    if (SUCCEEDED(hr) && baleSwrCtx)
+    {
+        return CreateBufferFromBaleSwr(pBuffer, avFrame, framePts, frameDuration);
     }
 
     // Samples this frame outputs: the decoded count, or what a rate change produced.
