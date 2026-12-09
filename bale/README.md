@@ -1071,6 +1071,33 @@ the ABI is not 1 or `create` fails, `Bale audio: FLAC stream N: bale_gpu decoder
 bit-exact against FFmpeg on stereo, 5.1 and 7.1, 16 and 24 bit, 44.1/48/96 kHz; 1.3-6.7 ms CPU per
 audio second against 1.8-5.8 for the FFmpeg CLI. Console untested.
 
+## Audio conversion in bale_gpu
+
+`bale_swr=1` (0..1, unset/0 = libswresample, as upstream) converts decoded audio with `bale_swr_*` ABI 1
+in Bale's `bale_gpu.dll` (the Rust `rubato` crate; contract in `Source/bale_swr.h`, loader and format
+mapping in `Source/BaleSwr.h`) wherever `UncompressedAudioSampleProvider` needs a conversion (sample
+format, channel layout or rate; with `bale_pcm_uniform_type=1` every decoded track is converted to
+float 48 kHz 7.1). It applies to every decoded audio stream, including the bale_gpu TrueHD and FLAC
+decoders. Only native-order layouts of 1-8 channels and U8/S16/S32/FLT/DBL input (planar or not) to
+S16/S32/FLT output (FLT when the rate changes) are offered; anything else, missing exports, an ABI other
+than 1 or a failed `create` falls back to swresample, logged once per stream as `Bale audio: bale_swr
+unavailable (reason), swresample converts`. Success logs `Bale audio: bale_swr converts (C ch R Hz -> C
+ch R Hz)`. Without the key nothing changes.
+
+Timing: the converter holds up to ~40 ms of output, so a frame can produce no output; that frame is
+dropped without a sample (`BaleFrameDropped`) and the next one is decoded. Output is stamped from a
+running clock: the first frame after a create or reset anchors it (its best-effort pts, with upstream's
+gapless start-offset correction compared at the input rate), and each sample is anchor + emitted
+frames / output rate in the stream time base. A seek or feed switch (`Flush`) resets the converter and
+the anchor; a format change destroys the context and re-anchors on the next frame (the held <=40 ms
+is dropped). At end of stream the held tail is flushed out as one last sample. The output buffer is
+the one allocation per sample the swresample path already makes; the frame is read once.
+
+Linux A/B against swresample's defaults: same rate bit-exact in 94 cases (format conversion, upmix to
+7.1, stereo downmix, mono-7.1), except that integer output clips where swresample's s16 remix wraps
+around; with a rate change a flatter passband and far lower aliasing (a 25 kHz tone: -162 dB against
+-20 dB). CPU about 1-2x swresample, under 1% of a laptop core. Console untested.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a

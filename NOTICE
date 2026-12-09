@@ -22,6 +22,8 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleToneMap.h
              Source/BaleFlac.h
              Source/bale_flac.h
+             Source/BaleSwr.h
+             Source/bale_swr.h
              Source/BaleTrueHd.h
              Source/bale_truehd.h
              Source/bale_tonemap.h (copied from Bale)
@@ -42,6 +44,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/MediaSampleProvider.cpp, Source/MediaSampleProvider.h
              Source/SubtitleProviderBitmap.h
              Source/TexturePool.h
+             Source/UncompressedAudioSampleProvider.cpp, Source/UncompressedAudioSampleProvider.h
              Source/UncompressedSampleProvider.cpp, Source/UncompressedSampleProvider.h
              Source/UncompressedVideoSampleProvider.cpp, Source/UncompressedVideoSampleProvider.h
              README.md (this fork's section), NOTICE (this file)
