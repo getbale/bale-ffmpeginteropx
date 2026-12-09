@@ -1027,6 +1027,25 @@ Opus (bale.105, a title with four Opus 5.1 tracks): each output as float 48000 H
 Hz 6 ch), four Opus to Opus switches were feed switches with no buffering; seek and pause/resume
 fine.
 
+## TrueHD decoder in bale_gpu (untested)
+
+`bale_truehd_decoder=1` (0..1, unset = FFmpeg's `truehd` decoder, as upstream) decodes Dolby TrueHD
+streams with `bale_truehd_*` ABI 1 in Bale's `bale_gpu.dll` (the Rust `truehd` crate, see
+[design-truehd-decoder.md](design-truehd-decoder.md)). `BaleTrueHdAudioSampleProvider`
+(`Source/BaleTrueHd.h`) pushes each packet, pulls blocks until the decoder needs input and copies
+each block once into an S32 `AVFrame` shaped like FFmpeg's truehd output, so the resampler,
+`bale_pcm_uniform_type` and the feed switch apply unchanged. `max_channels` is 8, or 2 with stereo
+downmix. Timestamps: the first block after a push starts at that packet's pts, advanced by
+`skipped_units * samples_per_unit` and the samples already output; the timeline is rebased on a
+packet only after a block came out since the last rebase. Seek/flush calls `bale_truehd_reset`.
+Decode errors (`E_DATA`) are logged (first 5) and skipped; a layout change goes through the normal
+format-change path. `FFmpegAudioFilters` are not applied on this path.
+
+Logs `Bale audio: TrueHD stream N decoded by bale_gpu (max C ch)`, or, when the exports are
+missing, the ABI is not 1 or `create` fails, `Bale audio: TrueHD stream N: bale_gpu decoder
+unavailable (reason), FFmpeg decodes` and FFmpeg decodes as before. Not yet run on the console:
+it needs a Bale release whose `bale_gpu` exports ABI 1.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a

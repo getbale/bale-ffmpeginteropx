@@ -17,6 +17,7 @@
 #include "PlatformInfo.h"
 #include "BaleThreadBoost.h"
 #include "BaleToneMap.h"
+#include "BaleTrueHd.h"
 #include "GpuDecoderSampleProvider.h"
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
@@ -2431,7 +2432,28 @@ namespace winrt::FFmpegInteropX::implementation
         }
         else
         {
-            auto uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
+            UncompressedAudioSampleProvider* uncompressed = nullptr;
+            if (baleTrueHdDecoder > 0 && avAudioCodecCtx->codec_id == AV_CODEC_ID_TRUEHD)
+            {
+                // Bale: decode TrueHD in bale_gpu (bale_truehd_* ABI 1); FFmpeg decodes when it can't.
+                auto& trueHd = BaleTrueHdExports::Get();
+                uint32_t maxChannels = config->Audio().DownmixAudioStreamsToStereo() ? 2 : 8;
+                void* handle = trueHd.Available() ? trueHd.create(maxChannels) : nullptr;
+                if (handle)
+                {
+                    uncompressed = new BaleTrueHdAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, trueHd, handle);
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: TrueHD stream %d decoded by bale_gpu (max %u ch)\n", index, maxChannels);
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: TrueHD stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index,
+                        trueHd.Available() ? "create failed" : trueHd.unavailableReason);
+                }
+            }
+            if (!uncompressed)
+            {
+                uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
+            }
             uncompressed->UniformPcm = balePcmUniformType;
             if (balePcmUniformType > 0)
             {
@@ -2858,6 +2880,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_start_repeat_guard") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
+        else if (key == "bale_truehd_decoder") { target = &baleTrueHdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
         else if (key == "bale_audio_stream") { target = &retired; minimum = 0; maximum = 65535; }

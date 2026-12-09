@@ -20,6 +20,8 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleSubtitleSink.h
              Source/BaleThreadBoost.h
              Source/BaleToneMap.h
+             Source/BaleTrueHd.h
+             Source/bale_truehd.h
              Source/bale_tonemap.h (copied from Bale)
              Source/GpuDecoderImagePool.h
              Source/GpuDecoderSampleProvider.h
