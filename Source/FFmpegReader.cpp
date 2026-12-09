@@ -174,6 +174,27 @@ HRESULT FFmpegReader::Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan
     return hr;
 }
 
+HRESULT FFmpegReader::SeekToKeyFrameAtOrAfter(TimeSpan position, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream)
+{
+    Stop();
+
+    std::lock_guard demuxLock(demuxMutex);
+    std::lock_guard lock(mutex);
+
+    readResult = 0;
+    auto stream = videoStream ? videoStream : audioStream;
+    if (!stream)
+    {
+        return E_FAIL;
+    }
+    if (av_seek_frame(avFormatCtx, stream->StreamIndex(), stream->ConvertPosition(position), 0) < 0)
+    {
+        return E_FAIL;
+    }
+    FlushCodecsAndBuffers();
+    return S_OK;
+}
+
 HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, TimeSpan currentPosition, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream)
 {
     DebugMessage(L"SeekFast\n");

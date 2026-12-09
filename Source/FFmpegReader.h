@@ -42,6 +42,9 @@ public:
     void Stop();
     void Flush();
     HRESULT Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan currentPosition, bool allowFastSeek, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream, bool fastSeekBackwardOnly = false);
+    // Bale: seek the demuxer to the first video keyframe at or after the position (no backward
+    // flag) and flush every stream, so no video sample starts before it.
+    HRESULT SeekToKeyFrameAtOrAfter(TimeSpan position, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream);
 
 private:
 

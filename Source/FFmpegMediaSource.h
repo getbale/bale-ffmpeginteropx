@@ -386,6 +386,14 @@ namespace winrt::FFmpegInteropX::implementation
         int baleGpuOutputImages = 0;
         // Bale: fast seek without a MediaPlaybackSession (e.g. IMFMediaEngine), backward-only.
         int baleFastSeekWithoutSession = 0;
+        // Bale: 1 = when Media Foundation repeats a Starting at the same position (third within 1 s),
+        // answer it with a strict start: video from the first keyframe at or after the position,
+        // audio from the first packet at or after it, actual start = the position. 0 = upstream.
+        int baleStartRepeatGuard = 0;
+        TimeSpan startRepeatPosition{ -1 };
+        std::chrono::steady_clock::time_point startRepeatAt{};
+        int startRepeats = 0;
+        HRESULT SeekStrictStart(const TimeSpan& position, TimeSpan& actualPosition);
         // 1 = AC-3/E-AC-3 packets go undecoded to the system Dolby decoder (keeps E-AC-3 JOC/Atmos).
         int baleSystemDecoderDolby = 0;
         // Bale (with bale_system_decoder_dolby): declare every AC-3/E-AC-3 track with one media type, so

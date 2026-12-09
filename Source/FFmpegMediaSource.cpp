@@ -2855,6 +2855,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_gpu_output_textures") { target = &baleGpuOutputTextures; minimum = 0; maximum = 64; }
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
+        else if (key == "bale_start_repeat_guard") { target = &baleStartRepeatGuard; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
@@ -3600,6 +3601,18 @@ namespace winrt::FFmpegInteropX::implementation
                 static_cast<long long>(position.count() / 10000), static_cast<long long>(currentPosition.count() / 10000),
                 static_cast<long long>(lastPosition.count() / 10000), isFirstSeekAfterStreamSwitch ? 1 : 0, decision, ms);
         };
+        if (baleStartRepeatGuard > 0)
+        {
+            auto now = std::chrono::steady_clock::now();
+            if (position == startRepeatPosition && now - startRepeatAt < std::chrono::seconds(1)) startRepeats++;
+            else startRepeats = 0;
+            startRepeatPosition = position;
+            startRepeatAt = now;
+            if (startRepeats >= 2)
+            {
+                return SeekStrictStart(position, actualPosition);
+            }
+        }
         if (isSeekBeforeStreamSwitch)
         {
             logSeek("skipped (before a stream switch)", 0.0);
@@ -3615,6 +3628,40 @@ namespace winrt::FFmpegInteropX::implementation
         {
             return SeekReader(position, actualPosition, allowFastSeek);
         }
+    }
+
+    // Bale (bale_start_repeat_guard): a start that meets MediaStreamSource's rule strictly, for a
+    // Starting Media Foundation keeps repeating: every first sample at or after the actual start.
+    // Video resumes at the next keyframe (a freeze of up to one GOP), audio at the position.
+    HRESULT FFmpegMediaSource::SeekStrictStart(const TimeSpan& position, TimeSpan& actualPosition)
+    {
+        lastSeek = position;
+        AheadPauseScope aheadPause(this, true);
+        auto seekStart = std::chrono::steady_clock::now();
+        auto hr = m_pReader->SeekToKeyFrameAtOrAfter(position, currentVideoStream, currentAudioStream);
+        TimeSpan videoStart{ -1 };
+        TimeSpan audioStart{ -1 };
+        if (SUCCEEDED(hr))
+        {
+            TimeSpan duration{};
+            if (currentAudioStream)
+            {
+                // Keep the packet that overlaps the position out too, so audio starts at or after it.
+                currentAudioStream->SkipPacketsUntilTimestamp(position);
+                if (currentAudioStream->GetNextPacketTimestamp(audioStart, duration) == S_OK && audioStart < position)
+                {
+                    currentAudioStream->packetBuffer->DropPackets(1);
+                    if (currentAudioStream->GetNextPacketTimestamp(audioStart, duration) != S_OK) audioStart = TimeSpan{ -1 };
+                }
+            }
+            if (currentVideoStream && currentVideoStream->GetNextPacketTimestamp(videoStart, duration) != S_OK) videoStart = TimeSpan{ -1 };
+        }
+        actualPosition = position;
+        av_log(nullptr, AV_LOG_INFO, "Bale seek: position=%lld decision=strict start (repeat %d) ms=%.1f video from=%lld audio from=%lld (hr=0x%08X)\n",
+            static_cast<long long>(position.count() / 10000), startRepeats,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - seekStart).count(),
+            static_cast<long long>(videoStart.count() / 10000), static_cast<long long>(audioStart.count() / 10000), static_cast<unsigned>(hr));
+        return hr;
     }
 
     // The reader seek of Seek (fast or normal), with its diagnostics.

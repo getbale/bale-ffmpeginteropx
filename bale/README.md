@@ -912,6 +912,24 @@ chosen stream can't be opened (no decoder), it isn't in the track list, the firs
 plays as without a choice, and `Bale audio: chosen stream I did not open` is logged. Ordinals in the
 track list then shift: count from the container, not from AudioTracks.
 
+## Repeated Starting guard
+
+`bale_start_repeat_guard=1` (bale.106; 0..1, unset = upstream) ends the restart loop that follows
+some Media Foundation audio switches: Media Foundation re-sends Starting at the same position every
+~50-100 ms, each answered by a normal seek, for over a minute (bale.101-105; on one MKV with AC-3
+5.1 and E-AC-3 5.1, AC-3 to E-AC-3 looped in 4 of 7 tries, E-AC-3 to AC-3 never). In every loop
+the first samples after the seek came before the reported start (the keyframe before the
+position, and the audio frame overlapping it), which MediaStreamSource does not allow. With the
+key, the third Starting at the same position within 1 s gets a strict start instead: the demuxer
+seeks to the first video keyframe at or after the position, audio drops every packet that starts
+before it, and the actual start is the position. Video then freezes until that keyframe (up to one
+GOP); audio resumes at the position. Logs `Bale seek: position=P decision=strict start (repeat N)
+ms= video from=V audio from=A (hr=..)`. Reporting the keyframe as the actual start instead (bale.95)
+made the loops worse.
+
+For AC-3 and E-AC-3 tracks, `bale_dolby_uniform_type=1` avoids the Media Foundation switch, and
+with it this loop, altogether.
+
 ## Audio track switch
 
 `bale_audio_switch_in_place=1` (decimal 0..1, unset = upstream) keeps every inactive audio track
