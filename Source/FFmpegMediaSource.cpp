@@ -2393,9 +2393,29 @@ namespace winrt::FFmpegInteropX::implementation
             // Bale: hand the Dolby bitstream to the system decoder untouched, like SystemDecoderAAC.
             // FFmpeg's decoder would output PCM and drop the E-AC-3 JOC (Atmos) object metadata.
             AudioEncodingProperties encodingProperties;
-            encodingProperties.Subtype(avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 ? MediaEncodingSubtypes::Eac3() : MediaEncodingSubtypes::Ac3());
+            unsigned channels = avAudioCodecCtx->ch_layout.nb_channels;
+            if (baleDolbyUniformType >= 2)
+            {
+                for (unsigned i = 0; i < avFormatCtx->nb_streams; i++)
+                {
+                    auto par = avFormatCtx->streams[i]->codecpar;
+                    if ((par->codec_id == AV_CODEC_ID_AC3 || par->codec_id == AV_CODEC_ID_EAC3) &&
+                        par->ch_layout.nb_channels > static_cast<int>(channels))
+                    {
+                        channels = par->ch_layout.nb_channels;
+                    }
+                }
+            }
+            bool eac3 = avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 || baleDolbyUniformType >= 1;
+            encodingProperties.Subtype(eac3 ? MediaEncodingSubtypes::Eac3() : MediaEncodingSubtypes::Ac3());
             encodingProperties.SampleRate(avAudioCodecCtx->sample_rate);
-            encodingProperties.ChannelCount(avAudioCodecCtx->ch_layout.nb_channels);
+            encodingProperties.ChannelCount(channels);
+            if (baleDolbyUniformType > 0)
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d declared as %s %u ch (own: %s %d ch)\n", index,
+                    eac3 ? "E-AC-3" : "AC-3", channels, avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 ? "E-AC-3" : "AC-3",
+                    avAudioCodecCtx->ch_layout.nb_channels);
+            }
             if (avAudioCodecCtx->bit_rate > 0)
             {
                 encodingProperties.Bitrate((unsigned int)avAudioCodecCtx->bit_rate);
@@ -2821,6 +2841,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_gpu_output_textures") { target = &baleGpuOutputTextures; minimum = 0; maximum = 64; }
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
+        else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
         else if (key == "bale_audio_stream") { target = &retired; minimum = 0; maximum = 65535; }
