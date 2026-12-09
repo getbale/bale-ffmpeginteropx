@@ -2394,7 +2394,14 @@ namespace winrt::FFmpegInteropX::implementation
             // FFmpeg's decoder would output PCM and drop the E-AC-3 JOC (Atmos) object metadata.
             AudioEncodingProperties encodingProperties;
             unsigned channels = avAudioCodecCtx->ch_layout.nb_channels;
-            if (baleDolbyUniformType >= 2)
+#ifdef AV_PROFILE_EAC3_DDP_ATMOS
+            bool joc = avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 && avAudioCodecCtx->profile == AV_PROFILE_EAC3_DDP_ATMOS;
+#else
+            bool joc = false;
+#endif
+            // An E-AC-3 JOC (Atmos) track keeps its own channel count: the system decoder's spatial
+            // object output is negotiated from the input type, so a raised count could cost Atmos.
+            if (baleDolbyUniformType >= 2 && !joc)
             {
                 for (unsigned i = 0; i < avFormatCtx->nb_streams; i++)
                 {
@@ -2412,9 +2419,9 @@ namespace winrt::FFmpegInteropX::implementation
             encodingProperties.ChannelCount(channels);
             if (baleDolbyUniformType > 0)
             {
-                av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d declared as %s %u ch (own: %s %d ch)\n", index,
+                av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d declared as %s %u ch (own: %s %d ch%s)\n", index,
                     eac3 ? "E-AC-3" : "AC-3", channels, avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 ? "E-AC-3" : "AC-3",
-                    avAudioCodecCtx->ch_layout.nb_channels);
+                    avAudioCodecCtx->ch_layout.nb_channels, joc ? " JOC, own count kept" : "");
             }
             if (avAudioCodecCtx->bit_rate > 0)
             {

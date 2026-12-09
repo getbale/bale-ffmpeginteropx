@@ -980,6 +980,9 @@ E-AC-3 7.1, AC-3 and E-AC-3 to and from a JOC 5.1 track) were all feed switches 
 Whether Atmos is still output was not checked (no Atmos-capable output there). Still untested: a
 JOC 5.1 track declared 8 ch because the title also has a 7.1 track; Windows' E-AC-3 decoder offers
 its spatial-object output for a 5.1 input type, so the declared count could matter.
+Since bale.105 an E-AC-3 JOC track (FFmpeg profile `AV_PROFILE_EAC3_DDP_ATMOS`) keeps its own
+channel count with `=2` (the subtype is unchanged anyway); a switch between it and a Dolby track of
+another channel count then goes through Media Foundation. The open log adds `JOC, own count kept`.
 
 ### One media type for every decoded track (experiment)
 
