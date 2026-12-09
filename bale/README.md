@@ -1048,6 +1048,28 @@ films with `bale_pcm_uniform_type=1`, start, seeks, Media Foundation and feed sw
 TrueHD with no stalls, first audio sample at the video position; whole-process CPU 0.145 cores against
 0.189 with FFmpeg (one reading each). Lip sync by ear, TrueHD without Atmos and 96 kHz not yet checked.
 
+## FLAC decoder in bale_gpu
+
+`bale_flac_decoder=1` (0..1, unset/0 = FFmpeg's `flac` decoder, as upstream) decodes FLAC streams with
+`bale_flac_*` ABI 1 in Bale's `bale_gpu.dll` (the Rust `claxon` crate; contract in `Source/bale_flac.h`).
+`BaleFlacAudioSampleProvider` (`Source/BaleFlac.h`) decodes each packet (one FLAC frame) and copies
+the block once into an `AVFrame` in the codec context's sample format, as FFmpeg's flac decoder would
+output it: S16 for depths up to 16 bit (sample << (16 - bps)), else S32 (sample << (32 - bps)),
+interleaved, or planar if the context asks for S16P/S32P. The channel layout is the codec context's
+(from STREAMINFO or the channel mask tag) when the count matches, else the default for the count;
+FLAC's order for 1-8 channels is FFmpeg's native order. So the resampler, `bale_pcm_uniform_type`
+and the feed switch apply unchanged. FLAC has no decoder delay: a frame starts at its packet's pts
+(or the previous frame's end without one). `create` gets the channel count and `bits_per_raw_sample`
+(8, 12, 16, 20 or 24; other depths fail `create`). Decode errors (`E_DATA`, and `E_FORMAT` after one
+log line) are logged (first 5) and the packet is dropped. `FFmpegAudioFilters` are not applied on
+this path.
+
+Logs `Bale audio: FLAC stream N decoded by bale_gpu (C ch B bit)`, or, when the exports are missing,
+the ABI is not 1 or `create` fails, `Bale audio: FLAC stream N: bale_gpu decoder unavailable
+(reason), FFmpeg decodes` and FFmpeg decodes as before. Linux A/B (claxon 0.4.3 fed packet by packet):
+bit-exact against FFmpeg on stereo, 5.1 and 7.1, 16 and 24 bit, 44.1/48/96 kHz; 1.3-6.7 ms CPU per
+audio second against 1.8-5.8 for the FFmpeg CLI. Console untested.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
