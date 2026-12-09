@@ -969,6 +969,18 @@ made Media Foundation rebuild its pipeline itself (1.5-2.5 s). Declaring one typ
 declared change altogether. Untested: whether the decoder and the passthrough output follow a
 channel-count change inside the bitstream (5.1 packets on a stream declared 7.1), and Atmos.
 
+### One media type for every decoded track (experiment)
+
+`bale_pcm_uniform_type=1` (0..1, unset = the codec's own format, as upstream; ignored with stereo
+downmix) outputs every decoded audio track (DTS, TrueHD, FLAC, PCM, ...) as float32, 48 kHz, 7.1:
+the resampler maps the track's channels onto 7.1 (others silent) and converts other rates, so every
+decoded track has the same media type and `bale_audio_switch_feed` can switch between them. A switch
+between a Dolby passthrough track and a decoded one still changes the type. Rate conversion sizes
+its output for the resampler's sample count and derives the duration from it (upstream never
+converts the rate). Cost: 8 channels of float at 48 kHz (1.5 MB/s) and a resampler pass per frame
+on the CPU, for the one playing track. Logs `Bale audio: decoded stream N output as float 48000 Hz 8
+ch (own: R Hz C ch)`.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a

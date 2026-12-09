@@ -37,6 +37,9 @@ public:
     void SetMediaEncodingProperties(AVSampleFormat format, const AVChannelLayout& channelLayout, int sampleRate, winrt::Windows::Media::MediaProperties::AudioEncodingProperties& encodingProperties);
     HRESULT CheckFormatChanged(AVSampleFormat format, const AVChannelLayout& channelLayout, int sampleRate);
     HRESULT UpdateResampler();
+    // Bale (bale_pcm_uniform_type): 1 = always output float32, 48 kHz, 7.1 (missing channels silent),
+    // so every decoded track has the same media type. Set before Initialize. 0 = the codec's format.
+    int UniformPcm = 0;
 
 
 private:

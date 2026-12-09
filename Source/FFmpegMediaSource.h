@@ -393,6 +393,9 @@ namespace winrt::FFmpegInteropX::implementation
         // decoder also decodes AC-3). 1 = subtype E-AC-3 for AC-3 tracks too; 2 = also the largest
         // channel count of the file's Dolby tracks. 0 = each track's own type.
         int baleDolbyUniformType = 0;
+        // Bale: 1 = every decoded audio track is output as float32, 48 kHz, 7.1, so the feed switch
+        // covers switches between decoded tracks (DTS, TrueHD, FLAC, PCM). 0 = the codec's format.
+        int balePcmUniformType = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.
         int baleSubtitleStream = -1;

@@ -2424,7 +2424,14 @@ namespace winrt::FFmpegInteropX::implementation
         }
         else
         {
-            audioSampleProvider = std::shared_ptr<MediaSampleProvider>(new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index));
+            auto uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
+            uncompressed->UniformPcm = balePcmUniformType;
+            if (balePcmUniformType > 0)
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale audio: decoded stream %d output as float 48000 Hz 8 ch (own: %d Hz %d ch)\n", index,
+                    avAudioCodecCtx->sample_rate, avAudioCodecCtx->ch_layout.nb_channels);
+            }
+            audioSampleProvider = std::shared_ptr<MediaSampleProvider>(uncompressed);
         }
 
         auto hr = audioSampleProvider->Initialize();
@@ -2842,6 +2849,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
+        else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
         else if (key == "bale_audio_stream") { target = &retired; minimum = 0; maximum = 65535; }

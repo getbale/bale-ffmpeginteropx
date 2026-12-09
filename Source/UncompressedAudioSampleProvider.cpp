@@ -136,6 +136,17 @@ void UncompressedAudioSampleProvider::SetMediaEncodingProperties(AVSampleFormat 
         }
     }
 
+    if (UniformPcm > 0 && !m_config.Audio().DownmixAudioStreamsToStereo())
+    {
+        // Bale: one media type for every decoded track (float32, 48 kHz, 7.1). The resampler maps the
+        // track's channels onto 7.1 and leaves the others silent, and resamples other rates.
+        outSampleFormat = AV_SAMPLE_FMT_FLT;
+        outSampleRate = 48000;
+        av_channel_layout_uninit(&outChannelLayout);
+        av_channel_layout_from_mask(&outChannelLayout, AV_CH_LAYOUT_7POINT1);
+        nativeLayout = AV_CH_LAYOUT_7POINT1;
+    }
+
     bytesPerSample = av_get_bytes_per_sample(outSampleFormat);
     int bitsPerSample = bytesPerSample * 8;
     UINT32 reportedChannelLayout =
@@ -244,14 +255,31 @@ HRESULT UncompressedAudioSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer,
         UpdateResampler();
     }
 
+    // Samples this frame outputs: the decoded count, or what a rate change produced.
+    int64_t outputSamples = avFrame->nb_samples;
     if (SUCCEEDED(hr))
     {
         if (useResampler)
         {
             // Resample uncompressed frame to output format
             uint8_t** resampledData = nullptr;
-            unsigned int aBufferSize = av_samples_alloc_array_and_samples(&resampledData, NULL, outChannelLayout.nb_channels, avFrame->nb_samples, outSampleFormat, 0);
-            int resampledDataSize = swr_convert(m_pSwrCtx, resampledData, aBufferSize, (const uint8_t**)avFrame->extended_data, avFrame->nb_samples);
+            int resampledDataSize = 0;
+            unsigned int aBufferSize = 0;
+            if (outSampleRate != inSampleRate)
+            {
+                // Bale (UniformPcm): a rate change outputs a different sample count than it takes in,
+                // so size the buffer (in samples) for what the resampler may return.
+                int outCapacity = (std::max)(swr_get_out_samples(m_pSwrCtx, avFrame->nb_samples), avFrame->nb_samples);
+                aBufferSize = av_samples_alloc_array_and_samples(&resampledData, NULL, outChannelLayout.nb_channels, outCapacity, outSampleFormat, 0);
+                resampledDataSize = static_cast<int>(aBufferSize) < 0 ? -1
+                    : swr_convert(m_pSwrCtx, resampledData, outCapacity, (const uint8_t**)avFrame->extended_data, avFrame->nb_samples);
+                outputSamples = resampledDataSize;
+            }
+            else
+            {
+                aBufferSize = av_samples_alloc_array_and_samples(&resampledData, NULL, outChannelLayout.nb_channels, avFrame->nb_samples, outSampleFormat, 0);
+                resampledDataSize = swr_convert(m_pSwrCtx, resampledData, aBufferSize, (const uint8_t**)avFrame->extended_data, avFrame->nb_samples);
+            }
 
             if (resampledDataSize < 0)
             {
@@ -286,7 +314,7 @@ HRESULT UncompressedAudioSampleProvider::CreateBufferFromFrame(IBuffer* pBuffer,
             framePts = avFrame->best_effort_timestamp;
 
         // always update duration with real decoded sample duration
-        auto actualDuration = (long long)avFrame->nb_samples * m_pAvStream->time_base.den / ((long long)outSampleRate * m_pAvStream->time_base.num);
+        auto actualDuration = (long long)outputSamples * m_pAvStream->time_base.den / ((long long)outSampleRate * m_pAvStream->time_base.num);
         if (actualDuration == 0)
         {
             actualDuration = 1;
