@@ -1071,6 +1071,34 @@ the ABI is not 1 or `create` fails, `Bale audio: FLAC stream N: bale_gpu decoder
 bit-exact against FFmpeg on stereo, 5.1 and 7.1, 16 and 24 bit, 44.1/48/96 kHz; 1.3-6.7 ms CPU per
 audio second against 1.8-5.8 for the FFmpeg CLI. Console untested.
 
+## Opus decoder in bale_gpu
+
+`bale_opus_decoder=1` (0..1, unset/0 = FFmpeg's `opus`/`libopus` decoder, as upstream) decodes Opus
+streams with `bale_opus_*` ABI 1 in Bale's `bale_gpu.dll` (the Rust `opus-pure` crate; contract in
+`Source/bale_opus.h`). The OpusHead (RFC 7845 5.1) is parsed from the codec extradata: channels,
+output gain, mapping family and, with a table, stream/coupled counts and the mapping (family 0
+without one: 1 stream, channels-1 coupled, mapping 0,1). Missing or malformed extradata keeps FFmpeg.
+`BaleOpusAudioSampleProvider` (`Source/BaleOpus.h`) decodes each packet and copies the block once
+into an `AVFrame` in the codec context's sample format: FLTP for FFmpeg's `opus` decoder
+(deinterleaved), FLT (copied) or S16 (`lrintf(x * 32768)` clamped) for `libopus`; 48 kHz; channel
+layout from the block's channel mask (a count that differs from the codec context fails the stream).
+
+Trimming and timing follow libavcodec's `decode.c`: `AV_PKT_DATA_SKIP_SAMPLES` side data (which the
+demuxer attaches for pre-skip / codec delay and end padding) sets the pending start skip, which
+drops whole blocks and carries into the next, and drops the end padding from that packet's block
+when it fits. A frame starts at its packet's pts (the previous frame's end without one) plus the
+samples trimmed from its start; its duration is its output samples. Upstream's start-offset
+compensation applies as for any decoded stream. Decode errors (`E_DATA`) are logged (first 5) and
+the packet dropped. Flush resets the decoder and the pending skip after the base flush (bale_swr
+keeps working). `FFmpegAudioFilters` are not applied on this path.
+
+Logs `Bale audio: Opus stream N decoded by bale_gpu (C ch, family F)`, or `Bale audio: Opus stream N:
+bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, `no OpusHead`,
+`create failed`) and FFmpeg decodes as before. Linux A/B: opus-pure passes all 24 RFC 8251 test
+vectors; SILK bit-exact with libopus, CELT 62-68 dB from libopus (like FFmpeg's own decoder). CPU
+per audio second 2.8 / 12.0 / 0.65 / 2.6 ms (stereo CELT, 7.1, mono SILK, stereo hybrid) against
+3.6 / 12.9 / 1.7 / 4.2 ms for libopus via the FFmpeg CLI. Console untested.
+
 ## Audio conversion in bale_gpu
 
 `bale_swr=1` (0..1, unset/0 = libswresample, as upstream) converts decoded audio with `bale_swr_*` ABI 1
