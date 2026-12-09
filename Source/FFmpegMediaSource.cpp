@@ -19,6 +19,7 @@
 #include "BaleToneMap.h"
 #include "BaleTrueHd.h"
 #include "BaleFlac.h"
+#include "BaleOpus.h"
 #include "GpuDecoderSampleProvider.h"
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
@@ -2471,6 +2472,25 @@ namespace winrt::FFmpegInteropX::implementation
                         flac.Available() ? "create failed" : flac.unavailableReason);
                 }
             }
+            if (baleOpusDecoder > 0 && avAudioCodecCtx->codec_id == AV_CODEC_ID_OPUS)
+            {
+                // Bale: decode Opus in bale_gpu (bale_opus_* ABI 1); FFmpeg decodes when it can't.
+                auto& opus = BaleOpusExports::Get();
+                BaleOpusHead head{};
+                bool hasHead = BaleOpusExports::ParseHead(avAudioCodecCtx->extradata, avAudioCodecCtx->extradata_size, head);
+                void* handle = opus.Available() && hasHead ? opus.create(&head) : nullptr;
+                if (handle)
+                {
+                    uncompressed = new BaleOpusAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, opus, handle);
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: Opus stream %d decoded by bale_gpu (%d ch, family %d)\n", index,
+                        static_cast<int>(head.channels), static_cast<int>(head.mapping_family));
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: Opus stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index,
+                        !opus.Available() ? opus.unavailableReason : (!hasHead ? "no OpusHead" : "create failed"));
+                }
+            }
             if (!uncompressed)
             {
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
@@ -2904,6 +2924,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
         else if (key == "bale_truehd_decoder") { target = &baleTrueHdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_flac_decoder") { target = &baleFlacDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_opus_decoder") { target = &baleOpusDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.

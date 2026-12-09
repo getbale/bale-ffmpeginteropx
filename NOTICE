@@ -22,6 +22,8 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleToneMap.h
              Source/BaleFlac.h
              Source/bale_flac.h
+             Source/BaleOpus.h
+             Source/bale_opus.h
              Source/BaleSwr.h
              Source/bale_swr.h
              Source/BaleTrueHd.h
