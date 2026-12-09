@@ -3998,10 +3998,20 @@ namespace winrt::FFmpegInteropX::implementation
         previous->DisableStream();
         previous->SetShadow(true);
         next->Flush(false);
-        next->SkipPacketsUntilTimestamp(continueAt);
+        // The new track's buffer can end before continueAt: the reader runs ahead of the old track
+        // only, and a track with long packets (FLAC frames of 4096 samples or more) can be handed
+        // over further than the others were read. Read on until a packet starts after continueAt,
+        // or the new track would start behind the old one.
         size_t dropped = 0;
-        while (auto packet = next->packetBuffer->PeekPacket())
+        size_t reads = 0;
+        while (true)
         {
+            if (next->packetBuffer->IsEmpty())
+            {
+                if (!next->packetBuffer->ReadUntilNotEmpty(m_pReader)) break;
+                reads++;
+            }
+            auto packet = next->packetBuffer->PeekPacket();
             auto pts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
             if (pts == AV_NOPTS_VALUE || next->ConvertPosition(pts) > continueAt) break;
             next->packetBuffer->DropPackets(1);
@@ -4011,8 +4021,8 @@ namespace winrt::FFmpegInteropX::implementation
         next->EnableStream();
         currentAudioStream = next;
         currentAudioStreamInfo = next->AudioInfo();
-        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (buffered packets=%zu, dropped=%zu, ms=%.1f)\n",
-            ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped,
+        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (buffered packets=%zu, dropped=%zu, reads=%zu, ms=%.1f)\n",
+            ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped, reads,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         return 0;
     }
