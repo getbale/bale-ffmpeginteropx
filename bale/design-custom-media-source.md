@@ -124,14 +124,26 @@ event with its HRESULT, the first sample after each start and after a switch, th
 
 - Done:
   - Keyframe flag, `BaleMfSource.h` + NOTICE, adapter + exports + this record (commits up to
-    `59646ac`); compiles in the CI dry run (below).
+    `59646ac`); log argument fix `cd3b234`.
+  - bale.9003 console test (Bale test build 0.2.9003.1, one HEVC 1080p title with E-AC-3 7.1,
+    E-AC-3 5.1 x2 and AC-3 5.1): play, 3 seeks, pause/resume and end of stream fine, 0 stalls.
+    Same-format switch seamless. E-AC-3 5.1 to AC-3 5.1 in band seamless (3 of 3, first sample
+    48-119 ms). AC-3 to E-AC-3 (1 of 1) and every channel-count change (3 of 3): Media
+    Foundation stopped and restarted on its own 0.7-1.3 s after `MEStreamFormatChanged`, 1.5-2.5 s
+    of buffering. Conclusion: an in-band change works only when the running decoder fits the new
+    type (the E-AC-3 decoder decodes AC-3).
+  - bale.9004 (this merge of main): two experiments from that result.
+    1. Dolby superset type: `bale_dolby_uniform_type=2` (main, bale.103) declares every AC-3/E-AC-3
+       track as E-AC-3 with the title's largest Dolby channel count. The descriptor types then
+       match, so `bale_mf_source_switch_audio` (and the plain feed switch) switches packets with
+       no `MEStreamFormatChanged`; the first new sample is marked discontinuous.
+    2. Decoded audio (rollout step 2): `bale_pcm_uniform_type=1` (main) outputs every decoded track
+       as float32, 48 kHz, 7.1; with it this source accepts decoded audio tracks
+       (`MfAudioRouteSupported`), every PCM sample a clean point. Decoded to decoded is then a feed
+       switch; Dolby to decoded still sends `MEStreamFormatChanged` (expected to restart).
 - In progress: nothing.
-- Next:
-  1. Bale wires the debug switch and runs the console test plan below (needs the owner's
-     console time).
-  2. From the result: if the engine takes `MEStreamFormatChanged` without a restart, extend the
-     routes (decoded audio, d3d11va video) and decide whether to port the source to Rust in Bale.
-     If not, record the engine's reaction here and close the experiment.
+- Next: Bale runs the matrix on bale.9004 (same title with the Dolby key; a DTS/TrueHD title with
+  the PCM key). Then decide the next route (d3d11va video) or close the experiment.
 
 ## Open questions
 
@@ -150,9 +162,8 @@ event with its HRESULT, the first sample after each start and after a switch, th
 
 ## Last CI dry run
 
-- Run 48200282958, commit `cd3b234` (log argument order fix from review), version
-  `2.1.0-bale.9002`, `publish=false`: success. Earlier: run 48199731128 on `59646ac` (9001).
-  Not published; the next dry run uses 9003.
+- See the bale.9004 publish run (recorded after it completes). Earlier: 9003 published from
+  `ddf711c` (run 48201035032), 9002 dry run 48200282958 on `cd3b234`, 9001 dry run 48199731128.
 
 ## Console test plan
 

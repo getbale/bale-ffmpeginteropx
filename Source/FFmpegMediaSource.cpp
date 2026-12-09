@@ -3986,6 +3986,15 @@ namespace winrt::FFmpegInteropX::implementation
         return -1;
     }
 
+    // Audio routes of the custom source: AC-3/E-AC-3 passthrough to the system decoder, and (with
+    // bale_pcm_uniform_type, rollout step 2) any track FFmpeg decodes, all output in one PCM type.
+    bool FFmpegMediaSource::MfAudioRouteSupported(const std::shared_ptr<MediaSampleProvider>& stream)
+    {
+        auto codecId = avFormatCtx->streams[stream->StreamIndex()]->codecpar->codec_id;
+        if (stream->Decoder() == DecoderEngine::SystemDecoder) return codecId == AV_CODEC_ID_AC3 || codecId == AV_CODEC_ID_EAC3;
+        return stream->Decoder() == DecoderEngine::FFmpegSoftwareDecoder && balePcmUniformType > 0;
+    }
+
     int FFmpegMediaSource::MfRouteSupported()
     {
         std::lock_guard lock(mutex);
@@ -4000,8 +4009,7 @@ namespace winrt::FFmpegInteropX::implementation
             av_log(nullptr, AV_LOG_INFO, "Bale MF source: video route not supported\n");
             return 1;
         }
-        if (!currentAudioStream || currentAudioStream->Decoder() != DecoderEngine::SystemDecoder ||
-            (codec(currentAudioStream) != AV_CODEC_ID_AC3 && codec(currentAudioStream) != AV_CODEC_ID_EAC3))
+        if (!currentAudioStream || !MfAudioRouteSupported(currentAudioStream))
         {
             av_log(nullptr, AV_LOG_INFO, "Bale MF source: audio route not supported\n");
             return 1;
@@ -4092,7 +4100,11 @@ namespace winrt::FFmpegInteropX::implementation
             winrt::check_hresult(mfSample->AddBuffer(mfBuffer.get()));
             winrt::check_hresult(mfSample->SetSampleTime(sample.Timestamp().count()));
             winrt::check_hresult(mfSample->SetSampleDuration(sample.Duration().count()));
-            if (stream->LastSampleKeyFrame) mfSample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+            // Decoded audio: every sample is a clean point.
+            if (stream->LastSampleKeyFrame || (audio && stream->Decoder() == DecoderEngine::FFmpegSoftwareDecoder))
+            {
+                mfSample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+            }
             if (sample.Discontinuous()) mfSample->SetUINT32(MFSampleExtension_Discontinuity, TRUE);
             *result = mfSample.detach();
             return S_OK;
@@ -4108,12 +4120,10 @@ namespace winrt::FFmpegInteropX::implementation
         *newType = nullptr;
         std::lock_guard lock(mutex);
         if (isClosed || !avFormatCtx) return -1;
-        // Only to another track of this source's routes (compressed AC-3/E-AC-3 to the system decoder).
+        // Only to another track of this source's routes (MfAudioRouteSupported).
         for (auto& stream : audioStreams)
         {
-            auto codecpar = avFormatCtx->streams[stream->StreamIndex()]->codecpar;
-            if (BaleAudioOrdinal(stream->StreamIndex()) == ordinal &&
-                (stream->Decoder() != DecoderEngine::SystemDecoder || (codecpar->codec_id != AV_CODEC_ID_AC3 && codecpar->codec_id != AV_CODEC_ID_EAC3)))
+            if (BaleAudioOrdinal(stream->StreamIndex()) == ordinal && !MfAudioRouteSupported(stream))
             {
                 av_log(nullptr, AV_LOG_INFO, "Bale MF source: audio switch to ordinal %d: route not supported\n", ordinal);
                 return 1;

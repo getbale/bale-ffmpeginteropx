@@ -417,6 +417,7 @@ namespace winrt::FFmpegInteropX::implementation
         int SwitchAudioFeed(int ordinal);
         // Bale experiment (bale_mf_source_*, BaleMfSource.h): the feed of a custom IMFMediaSource.
         // Video stream 0, audio stream 1. Times in 100 ns.
+        bool MfAudioRouteSupported(const std::shared_ptr<MediaSampleProvider>& stream);
         int MfRouteSupported();
         HRESULT MfMediaType(bool audio, IMFMediaType** type);
         int64_t MfDuration();
