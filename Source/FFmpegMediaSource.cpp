@@ -18,6 +18,7 @@
 #include "BaleThreadBoost.h"
 #include "BaleToneMap.h"
 #include "BaleTrueHd.h"
+#include "BaleFlac.h"
 #include "GpuDecoderSampleProvider.h"
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
@@ -2450,6 +2451,26 @@ namespace winrt::FFmpegInteropX::implementation
                         trueHd.Available() ? "create failed" : trueHd.unavailableReason);
                 }
             }
+            if (baleFlacDecoder > 0 && avAudioCodecCtx->codec_id == AV_CODEC_ID_FLAC)
+            {
+                // Bale: decode FLAC in bale_gpu (bale_flac_* ABI 1); FFmpeg decodes when it can't.
+                auto& flac = BaleFlacExports::Get();
+                int channels = avAudioCodecCtx->ch_layout.nb_channels;
+                int bps = avAudioCodecCtx->bits_per_raw_sample > 0 ? avAudioCodecCtx->bits_per_raw_sample
+                    : avFormatCtx->streams[index]->codecpar->bits_per_raw_sample;
+                void* handle = flac.Available() && channels > 0 && bps > 0
+                    ? flac.create(static_cast<uint32_t>(channels), static_cast<uint32_t>(bps)) : nullptr;
+                if (handle)
+                {
+                    uncompressed = new BaleFlacAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, flac, handle, static_cast<uint32_t>(bps));
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: FLAC stream %d decoded by bale_gpu (%d ch %d bit)\n", index, channels, bps);
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: FLAC stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index,
+                        flac.Available() ? "create failed" : flac.unavailableReason);
+                }
+            }
             if (!uncompressed)
             {
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
@@ -2881,6 +2902,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
         else if (key == "bale_truehd_decoder") { target = &baleTrueHdDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_flac_decoder") { target = &baleFlacDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
         else if (key == "bale_audio_stream") { target = &retired; minimum = 0; maximum = 65535; }

@@ -406,6 +406,9 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = decode Dolby TrueHD with bale_gpu's bale_truehd_* (ABI 1) instead of FFmpeg's truehd
         // decoder; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
         int baleTrueHdDecoder = 0;
+        // Bale: 1 = decode FLAC with bale_gpu's bale_flac_* (ABI 1) instead of FFmpeg's flac decoder;
+        // FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
+        int baleFlacDecoder = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.
         int baleSubtitleStream = -1;
