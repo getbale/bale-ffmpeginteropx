@@ -1001,6 +1001,9 @@ and two AC-3 tracks): FLAC to DTS, DTS to TrueHD and TrueHD to FLAC were all fee
 change=0) with no buffering; Dolby to decoded and back took the Media Foundation switch. With
 `bale_dolby_uniform_type=2` too, every switch except Dolby to decoded is seamless on this path.
 Not yet checked: listening (upmixed silent channels), a 44.1 kHz track.
+Opus (bale.105, a title with four Opus 5.1 tracks): each output as float 48000 Hz 8 ch (own 48000
+Hz 6 ch), four Opus to Opus switches were feed switches with no buffering; seek and pause/resume
+fine.
 
 ## In-band caption packet tap
 
