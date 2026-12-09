@@ -80,3 +80,13 @@ object presentation. Until #49/#50 are merged, the integration would pin PR #50'
   audio provider that feeds packets to `bale_truehd_*` instead of avcodec and hands the rest of the
   pipeline FFmpeg-shaped frames. When the exports are missing or `create` fails, it logs one line and
   FFmpeg decodes as before.
+
+## Console result (2026-12-09)
+
+Bale 0.2.9016.0 with bale.108, bale_gpu's `bale_truehd` ABI 1 (Bale a25bd930: bit-exact against FFmpeg on
+both sample films in its host test) and `bale_pcm_uniform_type=1`, both Atmos films: the "decoded by
+bale_gpu" line, start, seeks, AC-3 to and from TrueHD (Media Foundation switch) and TrueHD to and from
+DTS and FLAC (feed switch) all worked with no stalls, and the first audio sample after each start matched
+the video position. Whole-process CPU 0.145 cores with bale_gpu decoding against 0.189 with FFmpeg (one
+reading each). Not yet checked: lip sync by ear, TrueHD without Atmos and 96 kHz.
+
