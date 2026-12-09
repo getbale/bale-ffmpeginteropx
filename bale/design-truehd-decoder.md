@@ -64,12 +64,19 @@ With PR #50 the crate is faster than FFmpeg: about 1% of one console core for 7.
 object presentation. Until #49/#50 are merged, the integration would pin PR #50's git revision
 (`pcrlnd/truehdd` `3e853b1`); it adds `unsafe` intrinsics in `decode.rs`, selected at run time.
 
-## Plan
+## Integration (owner go-ahead 2026-12-09)
 
-1. Console speed: done (above).
-2. Integration: the decoder in Bale's Rust `bale_gpu.dll` behind a small C interface; the fork routes
-   TrueHD packets to it behind an opt-in key (e.g. `bale_truehd_decoder=1`) and outputs the uniform
-   decoded-PCM type, so track switches stay seamless. Unset, FFmpeg decodes as now. (The fork's project
-   files are frozen, so the decoder can't be linked into the fork itself.)
-3. Object-based audio (Atmos objects to the console's spatial audio): a separate owner decision, since
-   it touches the rule that Bale never processes Atmos.
+- **ABI:** `Source/bale_truehd.h`, `bale_truehd_*` ABI 1 in Bale's `bale_gpu.dll`, built on the `truehd`
+  crate pinned to truehdd PR #50 (`pcrlnd/truehdd` `3e853b1`) until it is released. Channel-based
+  presentations only (up to 7.1); the Atmos object presentation is left out until the owner decides on
+  object-based audio.
+- **Output:** interleaved S32 (24 significant bits), in FFmpeg/WAVE channel order with a channel mask.
+  It is FFmpeg's truehd output, so the fork's existing resampler and the uniform PCM type
+  (`bale_pcm_uniform_type`) apply unchanged.
+- **Timing:** one pushed packet, then pull until NEED_INPUT. Blocks carry `skipped_units` (access units
+  consumed without output, e.g. before the first major sync after a seek), so the fork places each
+  block on the packet's timeline exactly.
+- **Fork side:** opt-in `bale_truehd_decoder` (0..1, unset = FFmpeg). A TrueHD stream then gets an
+  audio provider that feeds packets to `bale_truehd_*` instead of avcodec and hands the rest of the
+  pipeline FFmpeg-shaped frames. When the exports are missing or `create` fails, it logs one line and
+  FFmpeg decodes as before.
