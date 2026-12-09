@@ -21,6 +21,7 @@
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
 #include "D3D12VideoDecodeProbe.h"
+#include "BaleMfSource.h"
 // Bale: Media Foundation error codes for video streams Bale refuses at open.
 #include <mferror.h>
 #include <atomic>
@@ -3852,6 +3853,13 @@ namespace winrt::FFmpegInteropX::implementation
 
     int FFmpegMediaSource::SwitchAudioFeed(int ordinal)
     {
+        bool formatChanged = false;
+        return SwitchAudioFeedInternal(ordinal, false, formatChanged);
+    }
+
+    int FFmpegMediaSource::SwitchAudioFeedInternal(int ordinal, bool allowFormatChange, bool& formatChanged)
+    {
+        formatChanged = false;
         std::lock_guard lock(mutex);
         if (isClosed || !currentAudioStream || !avFormatCtx) return -1;
         if (baleAudioSwitchInPlace <= 0)
@@ -3888,8 +3896,9 @@ namespace winrt::FFmpegInteropX::implementation
         {
             auto from = currentAudioStream->StreamDescriptor().as<AudioStreamDescriptor>().EncodingProperties();
             auto to = next->StreamDescriptor().as<AudioStreamDescriptor>().EncodingProperties();
-            if (from.Subtype() != to.Subtype() || from.SampleRate() != to.SampleRate() || from.ChannelCount() != to.ChannelCount() ||
-                from.BitsPerSample() != to.BitsPerSample())
+            formatChanged = from.Subtype() != to.Subtype() || from.SampleRate() != to.SampleRate() || from.ChannelCount() != to.ChannelCount() ||
+                from.BitsPerSample() != to.BitsPerSample();
+            if (formatChanged && !allowFormatChange)
             {
                 av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switch to ordinal %d not possible: formats differ (%s %u Hz %u ch %u bit -> %s %u Hz %u ch %u bit)\n",
                     ordinal, winrt::to_string(from.Subtype()).c_str(), from.SampleRate(), from.ChannelCount(), from.BitsPerSample(),
@@ -3925,10 +3934,275 @@ namespace winrt::FFmpegInteropX::implementation
         next->EnableStream();
         currentAudioStream = next;
         currentAudioStreamInfo = next->AudioInfo();
-        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (buffered packets=%zu, dropped=%zu, ms=%.1f)\n",
-            ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped,
+        av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (format change=%d, buffered packets=%zu, dropped=%zu, ms=%.1f)\n",
+            ordinal, index, formatChanged ? 1 : 0, static_cast<long long>(continueAt.count() / 10000), buffered, dropped,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         return 0;
+    }
+}
+
+namespace winrt::FFmpegInteropX::implementation
+{
+    // Bale experiment: the feed of the custom IMFMediaSource (BaleMfSource.h). Only the system
+    // decoder routes: H.264/HEVC video and AC-3/E-AC-3 audio as compressed samples.
+    // The ordinal of an audio stream: every audio stream in container order, as bale_audio_ordinal.
+    int FFmpegMediaSource::BaleAudioOrdinal(int streamIndex)
+    {
+        for (int i = 0, n = 0; i < static_cast<int>(avFormatCtx->nb_streams); i++)
+        {
+            if (avFormatCtx->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+            if (i == streamIndex) return n;
+            n++;
+        }
+        return -1;
+    }
+
+    int FFmpegMediaSource::MfRouteSupported()
+    {
+        std::lock_guard lock(mutex);
+        if (isClosed || !avFormatCtx) return -1;
+        auto codec = [this](const std::shared_ptr<MediaSampleProvider>& stream)
+        {
+            return avFormatCtx->streams[stream->StreamIndex()]->codecpar->codec_id;
+        };
+        if (!currentVideoStream || currentVideoStream->Decoder() != DecoderEngine::SystemDecoder ||
+            (codec(currentVideoStream) != AV_CODEC_ID_H264 && codec(currentVideoStream) != AV_CODEC_ID_HEVC))
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale MF source: video route not supported\n");
+            return 1;
+        }
+        if (!currentAudioStream || currentAudioStream->Decoder() != DecoderEngine::SystemDecoder ||
+            (codec(currentAudioStream) != AV_CODEC_ID_AC3 && codec(currentAudioStream) != AV_CODEC_ID_EAC3))
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale MF source: audio route not supported\n");
+            return 1;
+        }
+        for (auto& subtitle : subtitleStreamProviders)
+        {
+            if (subtitle->IsEnabled())
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale MF source: subtitles not supported\n");
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    HRESULT FFmpegMediaSource::MfMediaType(bool audio, IMFMediaType** type)
+    {
+        std::lock_guard lock(mutex);
+        auto& stream = audio ? currentAudioStream : currentVideoStream;
+        if (isClosed || !stream) return MF_E_SHUTDOWN;
+        try
+        {
+            // The same encoding properties MediaStreamSource gets, converted by Media Foundation
+            // itself (subtype, sizes, sequence header and every attribute in Properties()).
+            winrt::Windows::Foundation::IInspectable properties = audio
+                ? winrt::Windows::Foundation::IInspectable(stream->AudioDescriptor().EncodingProperties())
+                : winrt::Windows::Foundation::IInspectable(stream->VideoDescriptor().EncodingProperties());
+            return MFCreateMediaTypeFromProperties(winrt::get_unknown(properties), type);
+        }
+        catch (...)
+        {
+            return winrt::to_hresult();
+        }
+    }
+
+    int64_t FFmpegMediaSource::MfDuration()
+    {
+        std::lock_guard lock(mutex);
+        return mediaDuration.count();
+    }
+
+    HRESULT FFmpegMediaSource::MfSeek(int64_t position, int64_t* actual)
+    {
+        std::lock_guard lock(mutex);
+        if (isClosed) return MF_E_SHUTDOWN;
+        AheadPauseScope aheadPause(this, false);
+        *actual = position;
+        if (currentVideoStream && !currentVideoStream->IsEnabled()) currentVideoStream->EnableStream();
+        if (currentAudioStream && !currentAudioStream->IsEnabled()) currentAudioStream->EnableStream();
+        HRESULT hr = S_OK;
+        // As OnStarting: the first start at 0 reads from where the open left the reader.
+        if (!(mfFirstStart && position == 0) && position <= mediaDuration.count())
+        {
+            TimeSpan actualPosition{ position };
+            hr = SeekReader(TimeSpan{ position }, actualPosition, false);
+            if (SUCCEEDED(hr)) *actual = actualPosition.count();
+        }
+        mfFirstStart = false;
+        isFirstSeek = false;
+        return hr;
+    }
+
+    HRESULT FFmpegMediaSource::MfNextSample(bool audio, IMFSample** result, uint64_t* feed)
+    {
+        *result = nullptr;
+        std::lock_guard lock(mutex);
+        if (isClosed) return MF_E_SHUTDOWN;
+        auto stream = audio ? currentAudioStream : currentVideoStream;
+        if (!stream) return S_FALSE;
+        *feed = audio ? mfAudioFeed : 0;
+        try
+        {
+            if (config->General().ReadAheadBufferEnabled()) m_pReader->Start();
+            auto sample = stream->GetNextSample();
+            if (!sample) return S_FALSE;
+            // The one copy of the compressed packet: into Media Foundation memory.
+            auto buffer = sample.Buffer();
+            auto length = buffer.Length();
+            winrt::com_ptr<IMFMediaBuffer> mfBuffer;
+            winrt::check_hresult(MFCreateMemoryBuffer(length, mfBuffer.put()));
+            BYTE* data = nullptr;
+            winrt::check_hresult(mfBuffer->Lock(&data, nullptr, nullptr));
+            memcpy(data, buffer.data(), length);
+            mfBuffer->Unlock();
+            winrt::check_hresult(mfBuffer->SetCurrentLength(length));
+            winrt::com_ptr<IMFSample> mfSample;
+            winrt::check_hresult(MFCreateSample(mfSample.put()));
+            winrt::check_hresult(mfSample->AddBuffer(mfBuffer.get()));
+            winrt::check_hresult(mfSample->SetSampleTime(sample.Timestamp().count()));
+            winrt::check_hresult(mfSample->SetSampleDuration(sample.Duration().count()));
+            if (stream->LastSampleKeyFrame) mfSample->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+            if (sample.Discontinuous()) mfSample->SetUINT32(MFSampleExtension_Discontinuity, TRUE);
+            *result = mfSample.detach();
+            return S_OK;
+        }
+        catch (...)
+        {
+            return winrt::to_hresult();
+        }
+    }
+
+    int FFmpegMediaSource::MfSwitchAudio(int ordinal, IMFMediaType** newType, uint64_t* feed)
+    {
+        *newType = nullptr;
+        std::lock_guard lock(mutex);
+        if (isClosed || !avFormatCtx) return -1;
+        // Only to another track of this source's routes (compressed AC-3/E-AC-3 to the system decoder).
+        for (auto& stream : audioStreams)
+        {
+            auto codecpar = avFormatCtx->streams[stream->StreamIndex()]->codecpar;
+            if (BaleAudioOrdinal(stream->StreamIndex()) == ordinal &&
+                (stream->Decoder() != DecoderEngine::SystemDecoder || (codecpar->codec_id != AV_CODEC_ID_AC3 && codecpar->codec_id != AV_CODEC_ID_EAC3)))
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale MF source: audio switch to ordinal %d: route not supported\n", ordinal);
+                return 1;
+            }
+        }
+        auto previous = currentAudioStream;
+        bool formatChanged = false;
+        int result = SwitchAudioFeedInternal(ordinal, true, formatChanged);
+        if (result != 0 || currentAudioStream == previous) return result;
+        *feed = ++mfAudioFeed;
+        if (formatChanged)
+        {
+            HRESULT hr = MfMediaType(true, newType);
+            if (FAILED(hr))
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale MF source: new audio media type failed (hr=0x%08X)\n", static_cast<unsigned>(hr));
+                return -1;
+            }
+        }
+        return 0;
+    }
+}
+
+// The custom source's feed, through the FFmpegMediaSource. Plain C types and MF COM types only
+// (BaleMf::SampleSource): the shape of a later C ABI.
+class FFmpegMfSampleSource final : public BaleMf::SampleSource
+{
+public:
+    explicit FFmpegMfSampleSource(winrt::com_ptr<winrt::FFmpegInteropX::implementation::FFmpegMediaSource> media) : m_media(std::move(media)) {}
+    int StreamCount() override { return 2; }
+    BaleMf::StreamKind Kind(int stream) override { return stream == 0 ? BaleMf::StreamKind::Video : BaleMf::StreamKind::Audio; }
+    HRESULT GetMediaType(int stream, IMFMediaType** type) override
+    {
+        auto media = Media();
+        return media ? media->MfMediaType(stream != 0, type) : MF_E_SHUTDOWN;
+    }
+    int64_t Duration() override
+    {
+        auto media = Media();
+        return media ? media->MfDuration() : 0;
+    }
+    HRESULT Seek(int64_t position, int64_t* actual) override
+    {
+        auto media = Media();
+        return media ? media->MfSeek(position, actual) : MF_E_SHUTDOWN;
+    }
+    HRESULT NextSample(int stream, IMFSample** sample, uint64_t* feed) override
+    {
+        auto media = Media();
+        return media ? media->MfNextSample(stream != 0, sample, feed) : MF_E_SHUTDOWN;
+    }
+    int SwitchAudio(int ordinal, IMFMediaType** newType, uint64_t* feed) override
+    {
+        auto media = Media();
+        return media ? media->MfSwitchAudio(ordinal, newType, feed) : -1;
+    }
+    void Close() override
+    {
+        std::lock_guard lock(m_lock);
+        m_media = nullptr;
+    }
+
+private:
+    winrt::com_ptr<winrt::FFmpegInteropX::implementation::FFmpegMediaSource> Media()
+    {
+        std::lock_guard lock(m_lock);
+        return m_media;
+    }
+    std::mutex m_lock;
+    winrt::com_ptr<winrt::FFmpegInteropX::implementation::FFmpegMediaSource> m_media;
+};
+
+// Bale experiment: plain C exports (no WinRT API change). A custom IMFMediaSource over an opened
+// FFmpegMediaSource, for an IMFMediaEngine in place of the MediaStreamSource. source: the
+// FFmpegMediaSource's default interface (IInspectable*). 0 = *mfSource is an AddRef'd
+// IMFMediaSource*, 1 = this title's routes are not supported (use the MediaStreamSource), -1 = error.
+// The FFmpegMediaSource must stay open while the MF source plays; the MF source holds a reference.
+extern "C" __declspec(dllexport) int bale_mf_source_create(void* source, void** mfSource)
+{
+    if (!source || !mfSource) return -1;
+    *mfSource = nullptr;
+    try
+    {
+        winrt::FFmpegInteropX::FFmpegMediaSource media{ nullptr };
+        winrt::copy_from_abi(media, source);
+        winrt::com_ptr<winrt::FFmpegInteropX::implementation::FFmpegMediaSource> self;
+        self.copy_from(winrt::get_self<winrt::FFmpegInteropX::implementation::FFmpegMediaSource>(media));
+        int supported = self->MfRouteSupported();
+        if (supported != 0) return supported;
+        BaleMf::Source* created = nullptr;
+        HRESULT hr = BaleMf::Source::Create(std::make_shared<FFmpegMfSampleSource>(self), &created);
+        if (FAILED(hr))
+        {
+            av_log(nullptr, AV_LOG_WARNING, "Bale MF source: create failed (hr=0x%08X)\n", static_cast<unsigned>(hr));
+            return -1;
+        }
+        *mfSource = static_cast<IMFMediaSource*>(created);
+        return 0;
+    }
+    catch (...)
+    {
+        return -1;
+    }
+}
+
+// Bale experiment: switch the audio track inside the custom source, keeping Media Foundation's
+// audio stream. ordinal as bale_audio_switch_feed (needs bale_audio_switch_in_place=1). A different
+// format is sent in band (MEStreamFormatChanged). 0 = switched, 1 = not possible, -1 = error.
+extern "C" __declspec(dllexport) int bale_mf_source_switch_audio(void* mfSource, int ordinal)
+{
+    if (!mfSource || ordinal < 0) return -1;
+    try
+    {
+        return static_cast<BaleMf::Source*>(static_cast<IMFMediaSource*>(mfSource))->SwitchAudio(ordinal);
+    }
+    catch (...)
+    {
+        return -1;
     }
 }
 

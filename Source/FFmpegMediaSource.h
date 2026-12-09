@@ -407,6 +407,21 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale (bale_audio_switch_feed): feed the selected audio stream from the audio track with this
         // ordinal. 0 = switched, 1 = not possible without a Media Foundation switch, -1 = error.
         int SwitchAudioFeed(int ordinal);
+        // Bale experiment (bale_mf_source_*, BaleMfSource.h): the feed of a custom IMFMediaSource.
+        // Video stream 0, audio stream 1. Times in 100 ns.
+        int MfRouteSupported();
+        HRESULT MfMediaType(bool audio, IMFMediaType** type);
+        int64_t MfDuration();
+        HRESULT MfSeek(int64_t position, int64_t* actual);
+        HRESULT MfNextSample(bool audio, IMFSample** sample, uint64_t* feed);
+        int MfSwitchAudio(int ordinal, IMFMediaType** newType, uint64_t* feed);
+    private:
+        // Feed a selected audio stream from another track; allowFormatChange: the caller handles a
+        // new format itself (the custom MF source), else a different format returns 1.
+        int SwitchAudioFeedInternal(int ordinal, bool allowFormatChange, bool& formatChanged);
+        int BaleAudioOrdinal(int streamIndex);
+        uint64_t mfAudioFeed = 0; // Under mutex.
+        bool mfFirstStart = true; // Under mutex.
     private:
         HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek);
         int baleSubtitleSink = 0;
