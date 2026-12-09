@@ -975,6 +975,11 @@ E-AC-3 to AC-3, AC-3 5.1 to E-AC-3 7.1, 7.1 to 5.1 and 5.1 to 7.1 were all feed 
 no Media Foundation switch), with no buffering, no engine seek and no Start; open on an AC-3
 track declared 8 ch plays, seeks resume in under 1 s, 0 missed frames. Not yet checked:
 listening (channel placement, the TV/AVR input indicator) and an Atmos title.
+E-AC-3 JOC (Atmos), bale.104 with `=2`: 3 titles, 11 switches (Atmos to Atmos, E-AC-3 JOC 7.1 with
+E-AC-3 7.1, AC-3 and E-AC-3 to and from a JOC 5.1 track) were all feed switches with no buffering.
+Whether Atmos is still output was not checked (no Atmos-capable output there). Still untested: a
+JOC 5.1 track declared 8 ch because the title also has a 7.1 track; Windows' E-AC-3 decoder offers
+its spatial-object output for a 5.1 input type, so the declared count could matter.
 
 ### One media type for every decoded track (experiment)
 
