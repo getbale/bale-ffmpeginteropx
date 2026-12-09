@@ -7,7 +7,7 @@ passthrough.
 
 ## Linux A/B against FFmpeg (2026-12-09)
 
-`truehdd` 0.7.1 / `truehd` 0.8.1 (upstream, without the pending speed work of truehdd#42) against
+`truehdd` 0.7.1 / `truehd` 0.8.1 (latest release; includes the merged speed work truehdd#42 and #44) against
 FFmpeg's `truehd` decoder, comparing every sample of every channel (24-bit output).
 
 | Stream | Presentation | Result |
@@ -46,7 +46,7 @@ Decode benchmark app (Rust UWP, `truehd` 0.8.1, Bale's FFmpeg 9.1, one thread ea
 
 Per-channel hashes equal FFmpeg's and the Linux run's, on both films and the 5.1 fixture. The crate
 costs about 3% of one console core for 7.1, FFmpeg about 1.3%; neither adds measurable app memory.
-The crate's pending speed work (truehdd#42) would roughly halve its time.
+Still unmerged speed work: open PRs truehdd#49 (fewer copies and waits) and #50 (AVX2/AVX-512 filters and matrices; the console CPU has AVX2), and 17 commits on the branch LibTrueHD pins.
 
 ## Plan
 
