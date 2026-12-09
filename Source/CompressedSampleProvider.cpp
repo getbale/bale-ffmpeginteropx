@@ -62,6 +62,7 @@ HRESULT CompressedSampleProvider::CreateNextSampleBuffer(winrt::Windows::Storage
 
     if (hr == S_OK) // Do not create packet at end of stream (S_FALSE)
     {
+        LastSampleKeyFrame = (avPacket->flags & AV_PKT_FLAG_KEY) != 0;
         hr = CreateBufferFromPacket(avPacket, pBuffer);
     }
 

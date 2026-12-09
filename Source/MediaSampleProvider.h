@@ -110,6 +110,9 @@ public:
     winrt::hstring Language{};
     winrt::hstring CodecName{};
     TimeSpan LastSampleTimestamp{};
+    // Bale: whether the packet behind the last compressed sample was a keyframe (CompressedSampleProvider
+    // only), for a custom IMFMediaSource that marks clean points (BaleMfSource.h).
+    bool LastSampleKeyFrame = false;
 
     virtual HRESULT Initialize();
     void InitializeNameLanguageCodec();
