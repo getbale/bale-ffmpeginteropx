@@ -48,6 +48,22 @@ Per-channel hashes equal FFmpeg's and the Linux run's, on both films and the 5.1
 costs about 3% of one console core for 7.1, FFmpeg about 1.3%; neither adds measurable app memory.
 Still unmerged speed work: open PRs truehdd#49 (fewer copies and waits) and #50 (AVX2/AVX-512 filters and matrices; the console CPU has AVX2), and 17 commits on the branch LibTrueHD pins.
 
+### Unmerged speed PRs on the console (2026-12-09)
+
+The release against truehdd PR #49 (fewer copies and waits) and PR #50 (#49 plus AVX2/AVX-512 kernels
+chosen at run time), same films, all builds linked in one app. Every build gave the same per-channel
+hashes as the release (and as FFmpeg for 7.1), for the 7.1 and the Atmos object presentation.
+
+| | 0.8.1 | PR #49 | PR #50 | FFmpeg |
+|---|---|---|---|---|
+| 7.1, film A / B (x real time) | 37 / 30 | 94 / 75 | 110 / 87 | 72 / 69 |
+| 7.1, CPU ms per audio s | 27 / 34 | 10 / 13 | 9 / 12 | 14 / 15 |
+| Atmos objects, CPU ms per audio s (12 / 16 elements) | 52 / 67 | 21 / 28 | 17 / 20 | - |
+
+With PR #50 the crate is faster than FFmpeg: about 1% of one console core for 7.1 and 2% for the
+object presentation. Until #49/#50 are merged, the integration would pin PR #50's git revision
+(`pcrlnd/truehdd` `3e853b1`); it adds `unsafe` intrinsics in `decode.rs`, selected at run time.
+
 ## Plan
 
 1. Console speed: done (above).
