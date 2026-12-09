@@ -1060,7 +1060,8 @@ interleaved, or planar if the context asks for S16P/S32P. The channel layout is 
 FLAC's order for 1-8 channels is FFmpeg's native order. So the resampler, `bale_pcm_uniform_type`
 and the feed switch apply unchanged. FLAC has no decoder delay: a frame starts at its packet's pts
 (or the previous frame's end without one). `create` gets the channel count and `bits_per_raw_sample`
-(8, 12, 16, 20 or 24; other depths fail `create`). Decode errors (`E_DATA`, and `E_FORMAT` after one
+(4-32; a bale_gpu with stock claxon accepts only 8, 12, 16, 20 and 24, Bale's patched copy all of
+them, including frames that leave the depth to STREAMINFO and 32-bit with its 33-bit side channel). Decode errors (`E_DATA`, and `E_FORMAT` after one
 log line) are logged (first 5) and the packet is dropped. `FFmpegAudioFilters` are not applied on
 this path.
 

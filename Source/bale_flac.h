@@ -2,7 +2,8 @@
 #define BALE_FLAC_H
 
 /* FLAC decode in Bale's bale_gpu.dll (bale_flac_*), ABI 1: the Rust `claxon` crate
-   (github.com/ruuda/claxon, Apache-2.0), an alternative to FFmpeg's `flac` decoder that this fork uses
+   (github.com/ruuda/claxon, Apache-2.0; bale_gpu carries a patched copy for depths the frame header
+   leaves to STREAMINFO and for 32-bit), an alternative to FFmpeg's `flac` decoder that this fork uses
    when MediaSourceConfig.FFmpegOptions has bale_flac_decoder=1 and every export below resolves.
 
    One demuxed packet is one FLAC frame (Matroska, MP4, Ogg and FFmpeg's flac parser all deliver whole
@@ -41,9 +42,11 @@ typedef struct BaleFlacBlock {
 
 uint32_t bale_flac_abi_version(void); /* returns 1 */
 
-/* channels 1-8 and bits_per_sample 8, 12, 16, 20 or 24 from the stream's STREAMINFO (FFmpeg's codec
-   parameters). These are the depths a frame header can state itself, which claxon requires. Returns NULL
-   for any other value (the caller then keeps FFmpeg's decoder) or on failure. */
+/* channels 1-8 and bits_per_sample 4-32 from the stream's STREAMINFO (FFmpeg's codec parameters). Frames
+   whose header leaves the depth to STREAMINFO (any depth without a header code) decode with this value;
+   32-bit streams need the 33-bit side channel of stereo decorrelation, which bale_gpu handles. Returns
+   NULL for values outside those ranges (the caller then keeps FFmpeg's decoder) or on failure. An older
+   bale_gpu may accept only 8, 12, 16, 20 and 24 and return NULL for the rest. */
 void* bale_flac_create(uint32_t channels, uint32_t bits_per_sample);
 
 /* Decodes one packet holding one whole FLAC frame (bytes after the frame are ignored). Returns BLOCK or a
