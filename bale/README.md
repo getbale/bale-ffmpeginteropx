@@ -988,6 +988,12 @@ converts the rate). Cost: 8 channels of float at 48 kHz (1.5 MB/s) and a resampl
 on the CPU, for the one playing track. Logs `Bale audio: decoded stream N output as float 48000 Hz 8
 ch (own: R Hz C ch)`.
 
+Console (Bale test build with bale.9004, 2026-12-09, a title with DTS 7.1, TrueHD 7.1, FLAC 2.0
+and two AC-3 tracks): FLAC to DTS, DTS to TrueHD and TrueHD to FLAC were all feed switches (format
+change=0) with no buffering; Dolby to decoded and back took the Media Foundation switch. With
+`bale_dolby_uniform_type=2` too, every switch except Dolby to decoded is seamless on this path.
+Not yet checked: listening (upmixed silent channels), a 44.1 kHz track.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
