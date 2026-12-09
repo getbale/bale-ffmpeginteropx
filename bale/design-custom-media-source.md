@@ -122,14 +122,14 @@ event with its HRESULT, the first sample after each start and after a switch, th
 
 ## Status
 
-- Done (this commit and its predecessors on this branch; see `git log`):
-  - `BaleMfSource.h`, the adapter, both exports, keyframe flag, NOTICE entry, this record.
-- In progress: the first CI dry run (see "Last CI dry run").
+- Done:
+  - Keyframe flag, `BaleMfSource.h` + NOTICE, adapter + exports + this record (commits up to
+    `59646ac`); compiles in the CI dry run (below).
+- In progress: nothing.
 - Next:
-  1. Make the branch compile in a dry run (fix MSVC errors only; no design change).
-  2. Bale wires the debug switch and runs the console test plan below (needs the owner's
+  1. Bale wires the debug switch and runs the console test plan below (needs the owner's
      console time).
-  3. From the result: if the engine takes `MEStreamFormatChanged` without a restart, extend the
+  2. From the result: if the engine takes `MEStreamFormatChanged` without a restart, extend the
      routes (decoded audio, d3d11va video) and decide whether to port the source to Rust in Bale.
      If not, record the engine's reaction here and close the experiment.
 
@@ -150,7 +150,8 @@ event with its HRESULT, the first sample after each start and after a switch, th
 
 ## Last CI dry run
 
-- None yet.
+- Run 48199731128, commit `59646ac`, version `2.1.0-bale.9001`, `publish=false`: success, no
+  compiler warnings from the new code. Not published; the next dry run uses 9002.
 
 ## Console test plan
 
