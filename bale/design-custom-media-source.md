@@ -162,7 +162,7 @@ event with its HRESULT, the first sample after each start and after a switch, th
 
 ## Last CI dry run
 
-- See the bale.9004 publish run (recorded after it completes). Earlier: 9003 published from
+- bale.9004 published from `7492b93`, run 48206229140: success. Next test package: 9005. Earlier: 9003 published from
   `ddf711c` (run 48201035032), 9002 dry run 48200282958 on `cd3b234`, 9001 dry run 48199731128.
 
 ## Console test plan
