@@ -2,6 +2,7 @@
 
 #include "SubtitleProvider.h"
 #include "BaleSubtitleSink.h"
+#include "BaleSubDvd.h"
 #include <winrt/FFmpegInteropX.h>
 
 using namespace winrt::Windows::Graphics::Imaging;
@@ -16,10 +17,45 @@ public:
         AVCodecContext* avCodecCtx,
         MediaSourceConfig const& config,
         int index,
-        uint64_t sinkToken = 0)
+        uint64_t sinkToken = 0,
+        int subDvdDecoder = 0)
         : SubtitleProvider(reader, avFormatCtx, avCodecCtx, config, index, TimedMetadataKind::ImageSubtitle),
         baleSinkToken(sinkToken)
     {
+        // Bale: in sink mode, DVD subtitles may be decoded by bale_gpu (bale_sub_dvd_* ABI 1) instead of
+        // avcodec. The codec context stays open: its width/height still size the canvas fallback and
+        // the ImageCue path never runs in sink mode.
+        if (baleSinkToken && subDvdDecoder > 0 && avCodecCtx && avCodecCtx->codec_id == AV_CODEC_ID_DVD_SUBTITLE)
+        {
+            const auto& api = BaleSubDvdExports::Get();
+            const char* reason = api.unavailableReason;
+            if (api.Available())
+            {
+                auto extradataSize = avCodecCtx->extradata && avCodecCtx->extradata_size > 0 ? static_cast<size_t>(avCodecCtx->extradata_size) : 0;
+                subDvdHandle = api.create(extradataSize ? avCodecCtx->extradata : nullptr, extradataSize, avCodecCtx->width, avCodecCtx->height);
+                if (!subDvdHandle)
+                {
+                    reason = "create failed";
+                }
+            }
+            if (subDvdHandle)
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: DVD stream %d decoded by bale_gpu\n", index);
+            }
+            else
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVD stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
+            }
+        }
+    }
+
+    virtual ~SubtitleProviderBitmap()
+    {
+        if (subDvdHandle)
+        {
+            BaleSubDvdExports::Get().destroy(subDvdHandle);
+            subDvdHandle = nullptr;
+        }
     }
 
     // Bale: a sink stream decodes every packet and hands the rects to bale_gpu's overlay instead of
@@ -132,6 +168,12 @@ public:
     {
         SubtitleProvider::Flush(flushBuffers);
 
+        if (subDvdHandle)
+        {
+            // Drops a partly assembled SPU; runs on every flush and seek.
+            BaleSubDvdExports::Get().reset(subDvdHandle);
+        }
+
         if (baleSinkToken && flushBuffers)
         {
             BaleSubtitleSinkExports::Get().flush(baleSinkToken);
@@ -155,6 +197,12 @@ private:
     {
         if (packet->pts == AV_NOPTS_VALUE)
         {
+            return;
+        }
+
+        if (subDvdHandle)
+        {
+            PushDvdToBaleSink(packet);
             return;
         }
 
@@ -208,6 +256,48 @@ private:
         // Copies synchronously; a negative result only means the overlay is gone or not bound yet.
         BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
         avsubtitle_free(&subtitle);
+    }
+
+    // Same timing and push as the avcodec path above; only the decode step differs. The rects belong to
+    // the handle until the next decode, reset or destroy, and push copies synchronously.
+    void PushDvdToBaleSink(AVPacket* packet)
+    {
+        const auto& api = BaleSubDvdExports::Get();
+        BaleSubDvdEvent dvd{};
+        auto result = api.decode(subDvdHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &dvd);
+        if (result != BALE_SUB_DVD_EVENT)
+        {
+            if (result < 0 && subDvdErrors++ < 5)
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVD packet dropped by bale_gpu (%d)\n", result);
+            }
+            return;
+        }
+
+        // end_ms == 0 means no stop command: the packet duration applies, as for avcodec's 0.
+        auto positionMs = ConvertPosition(packet->pts).count() / 10000;
+        BaleSubBitmapEvent event{};
+        event.start_ms = positionMs + dvd.start_ms;
+        if (dvd.end_ms != UINT32_MAX && dvd.end_ms > dvd.start_ms)
+        {
+            event.end_ms = positionMs + dvd.end_ms;
+        }
+        else if (dvd.end_ms == 0 && packet->duration > 0)
+        {
+            event.end_ms = event.start_ms + ConvertDuration(packet->duration).count() / 10000;
+        }
+        else
+        {
+            event.end_ms = -1;
+        }
+        event.canvas_w = dvd.canvas_w;
+        event.canvas_h = dvd.canvas_h;
+        event.video_w = videoWidth;
+        event.video_h = videoHeight;
+        event.rects = dvd.count > 0 ? dvd.rects : nullptr;
+        event.count = dvd.rects ? dvd.count : 0;
+
+        BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
     }
 
     void OnCueEntered(TimedMetadataTrack sender, MediaCueEventArgs args)
@@ -407,6 +497,8 @@ private:
 
 private:
     uint64_t baleSinkToken = 0;
+    void* subDvdHandle = nullptr;
+    unsigned subDvdErrors = 0;
     int videoWidth = 0;
     int videoHeight = 0;
     double videoAspectRatio = 0.0;

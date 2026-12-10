@@ -418,6 +418,9 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = decode ALAC with bale_gpu's bale_alac_* (ABI 1) instead of FFmpeg's alac decoder;
         // FFmpeg decodes when the exports are missing, no ALACSpecificConfig is found or create fails. 0 = FFmpeg.
         int baleAlacDecoder = 0;
+        // Bale: 1 = decode DVD subtitles (sink mode only) with bale_gpu's bale_sub_dvd_* (ABI 1) instead of
+        // FFmpeg's dvdsub decoder; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
+        int baleSubDvdDecoder = 0;
         int baleSwr = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.

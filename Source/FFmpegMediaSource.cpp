@@ -1031,7 +1031,7 @@ namespace winrt::FFmpegInteropX::implementation
                                     av_log(nullptr, AV_LOG_WARNING, "Bale subtitle sink: bale_gpu.dll has no bitmap ABI 1; stream %d stays a cue track.\n", index);
                                 }
                             }
-                            avSubsStream = std::shared_ptr<SubtitleProvider>(new SubtitleProviderBitmap(m_pReader, avFormatCtx, avSubsCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, sinkToken));
+                            avSubsStream = std::shared_ptr<SubtitleProvider>(new SubtitleProviderBitmap(m_pReader, avFormatCtx, avSubsCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, sinkToken, baleSubDvdDecoder));
                         }
                         else
                         {
@@ -2972,6 +2972,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_opus_decoder") { target = &baleOpusDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_vorbis_decoder") { target = &baleVorbisDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_alac_decoder") { target = &baleAlacDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_sub_dvd_decoder") { target = &baleSubDvdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
