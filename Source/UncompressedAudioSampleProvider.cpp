@@ -32,6 +32,33 @@ extern "C"
 #include <libswresample/swresample.h>
 }
 
+namespace
+{
+    // Bale (UniformPcm): FFmpeg labels the surround pair of several 5.1 sources "back" (BL/BR, mask
+    // 0x3F), as the Vorbis/Opus order calls it "rear". A 5.1 mix's surrounds are the ITU pair at
+    // 100-120 degrees, which in a 7.1 room are the side speakers (Dolby's 7.1 guide: side 90-110, back
+    // 135-150), and Windows has treated the 0x3F mask as side speakers since XP SP2. Mapped literally
+    // onto 7.1, those surrounds would play from behind with the side pair silent, so a layout whose
+    // only surround pair is BL/BR is relabelled SL/SR before the remap. Only layouts without FLC, FRC
+    // or BC qualify: the bits between BR and SL, so the native channel order is unchanged. Layouts
+    // that already carry a side pair (6.1, 7.1) are left as they are.
+    void RelabelBackSurroundsAsSide(AVChannelLayout& layout)
+    {
+        constexpr uint64_t back = AV_CH_BACK_LEFT | AV_CH_BACK_RIGHT;
+        constexpr uint64_t side = AV_CH_SIDE_LEFT | AV_CH_SIDE_RIGHT;
+        constexpr uint64_t between = AV_CH_FRONT_LEFT_OF_CENTER | AV_CH_FRONT_RIGHT_OF_CENTER | AV_CH_BACK_CENTER;
+        if (layout.order != AV_CHANNEL_ORDER_NATIVE)
+        {
+            return;
+        }
+        auto mask = layout.u.mask;
+        if ((mask & back) == back && !(mask & side) && !(mask & between))
+        {
+            layout.u.mask = (mask & ~back) | side;
+        }
+    }
+}
+
 UncompressedAudioSampleProvider::UncompressedAudioSampleProvider(
     std::shared_ptr<FFmpegReader> reader,
     AVFormatContext* avFormatCtx,
@@ -200,7 +227,15 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
     // ~40 ms at a format change) and the next frame re-anchors the clock.
     DestroyBaleSwr();
 
-    useResampler = av_channel_layout_compare(&inChannelLayout, &outChannelLayout) || inSampleRate != outSampleRate || inSampleFormat != outSampleFormat;
+    // The layout the remap reads the input as; it differs from inChannelLayout only in its labels.
+    AVChannelLayout remapInLayout{};
+    av_channel_layout_copy(&remapInLayout, &inChannelLayout);
+    if (UniformPcm > 0 && !m_config.Audio().DownmixAudioStreamsToStereo())
+    {
+        RelabelBackSurroundsAsSide(remapInLayout);
+    }
+
+    useResampler = av_channel_layout_compare(&remapInLayout, &outChannelLayout) || inSampleRate != outSampleRate || inSampleFormat != outSampleFormat;
     if (useResampler && UseBaleSwr > 0)
     {
         auto& api = BaleSwrExports::Get();
@@ -209,7 +244,7 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
         int32_t result = BALE_SWR_E_UNSUPPORTED;
         if (api.Available())
         {
-            if (BaleSwrExports::FillParams(inSampleFormat, inChannelLayout, inSampleRate, outSampleFormat, outChannelLayout, outSampleRate, params))
+            if (BaleSwrExports::FillParams(inSampleFormat, remapInLayout, inSampleRate, outSampleFormat, outChannelLayout, outSampleRate, params))
             {
                 result = api.create(&params, &baleSwrCtx);
                 if (result != BALE_SWR_OK)
@@ -227,6 +262,7 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
                     inChannelLayout.nb_channels, inSampleRate, outChannelLayout.nb_channels, outSampleRate);
             }
             OutputDebugStringW(L"Using bale_swr audio converter.\r\n");
+            av_channel_layout_uninit(&remapInLayout);
             needsUpdateResampler = false;
             return S_OK;
         }
@@ -254,7 +290,7 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
             &outChannelLayout,
             outSampleFormat,
             outSampleRate,
-            &inChannelLayout,
+            &remapInLayout,
             inSampleFormat,
             inSampleRate,
             0,
@@ -278,6 +314,8 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
     {
         OutputDebugStringW(L"Not using audio resampler.\r\n");
     }
+
+    av_channel_layout_uninit(&remapInLayout);
 
     // force update next time if there was an error
     needsUpdateResampler = FAILED(hr);
