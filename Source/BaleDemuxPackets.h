@@ -44,7 +44,8 @@ extern "C"
 //
 // Log (av_log INFO, numbers only):
 //   Bale demux: packet mismatch window=%d stream=%d index=%lld field=%d ours=%lld ffmpeg=%lld
-//       (first mismatch per stream per window; all are counted in mismatches=)
+//       (first mismatch per stream and field per window, at most MaxLoggedMismatches lines per window;
+//       all are counted in mismatches=)
 //   Bale demux: packets window=%d open|seek compared=%d mismatches=%d dropped=%d read_bytes=%llu ms=%lld
 //   Bale demux: packets window=%d read error (%d)       Bale demux: packets window=%d limit reached (%d)
 //
@@ -57,12 +58,15 @@ extern "C"
 class BaleDemuxPackets
 {
 public:
-    static constexpr size_t MaxQueuedPackets = 512;
+    // Packet refs only (FFmpeg's buffers are shared, not copied); bytes stay capped below. 4096 holds an
+    // open window of small packets (TrueHD: ~1200 per second) while the comparator reads its own copy.
+    static constexpr size_t MaxQueuedPackets = 4096;
     static constexpr size_t MaxQueuedBytes = 32u << 20;
     static constexpr uint64_t MaxWindowBytes = 64ull << 20;
     static constexpr size_t MaxQueuedMarkers = 64;
     static constexpr size_t MaxPendingOurs = 4096;
     static constexpr int MaxDataErrors = 16;
+    static constexpr int MaxLoggedMismatches = 32;
 
     // Starts the comparator on `session` (from BaleDemux::Shadow) with an open window of `openPackets`.
     // Returns nullptr when nothing is started. Call on the thread that set up the reader, before the first
@@ -231,7 +235,7 @@ private:
     struct StreamState
     {
         long long index = 0;     // FFmpeg packets of the stream seen in the window
-        bool logged = false;     // first mismatch logged
+        uint32_t logged = 0;     // fields whose first mismatch was logged (bit = field - 30)
         bool landing = false;    // next packet is the first after a seek
         bool align = false;      // stream just enabled: pair by pts first
     };
@@ -392,6 +396,7 @@ private:
         seekWindow = entry.kind == Kind::Seek;
         compared = 0;
         mismatches = 0;
+        loggedMismatches = 0;
         dropped = 0;
         dataErrors = 0;
         oursBytes = 0;
@@ -466,10 +471,13 @@ private:
         if (stream >= 0 && static_cast<unsigned>(stream) < tracks)
         {
             auto& state = streams[stream];
-            if (state.logged) return;
-            state.logged = true;
+            uint32_t bit = field >= 30 && field < 62 ? 1u << (field - 30) : 0u;
+            if (state.logged & bit) return;
+            state.logged |= bit;
             index = state.index;
         }
+        if (loggedMismatches >= MaxLoggedMismatches) return;
+        loggedMismatches++;
         av_log(nullptr, AV_LOG_INFO, "Bale demux: packet mismatch window=%d stream=%d index=%lld field=%d ours=%lld ffmpeg=%lld\n",
             window - 1, stream, index, field, ours, ffmpeg);
     }
@@ -624,6 +632,7 @@ private:
     int window = 0;
     int compared = 0;
     int mismatches = 0;
+    int loggedMismatches = 0;
     int dropped = 0;
     int dataErrors = 0;
     bool oursEof = false;

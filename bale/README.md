@@ -1428,7 +1428,8 @@ stream s against the k-th bale_demux packet of stream s).
 
 Cost and bounds (console limits: 3328 MiB per app shared by CPU and GPU; the reader runs in the
 input-idle state where CPU copies are 3.6-4x slower). The reader thread only takes an `av_packet_ref` of
-each packet (no payload copy) into a queue of at most 512 packets or 32 MiB of referenced payload. When the
+each packet (no payload copy) into a queue of at most 4096 packets (about 0.4 MiB of packet structs; bale.130 had 512, which TrueHD's
+small packets filled in the open window) or 32 MiB of referenced payload. When the
 queue is full the packet is not queued and the window closes (`dropped=` counts the packets it would still
 have compared) until the next seek: the comparison never stalls playback or grows memory. The comparator
 CRCs both payloads and frees each bale_demux packet right away (one payload at a time). Its reads are
@@ -1442,7 +1443,9 @@ Log lines:
     Bale demux: packets window=%d read error (%d)        (a BALE_DEMUX_E_* code; the window closes)
     Bale demux: packets window=%d limit reached (1|2)    (1 = 4096 waiting packets, 2 = 64 MiB read)
 
-Only the first mismatch per stream per window is logged; `mismatches=` counts all. `index` is the
+The first mismatch per stream and field in a window is logged (at most 32 lines per window; bale.130
+logged only the first per stream); `mismatches=` counts all. A window also ends at the next seek, so an
+open window followed by an early seek compares fewer than `bale_demux_packets`. `index` is the
 stream's packet number in the window, `read_bytes` what bale_demux read from the source in it.
 
 | id | field | FFmpeg value |
