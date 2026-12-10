@@ -51,12 +51,28 @@ reach `avformat_close_input`, which would close a demuxer that was never opened;
 | stream time base, start, duration, disposition, language, title | `bale_demux_track` |
 | video `codecpar`, frame rate, SAR, HDR and Dolby Vision side data | `bale_demux_container_video` + `bale_demux_video_params` |
 | rotation | display-matrix side data |
-| audio `codecpar` | **open question 1** |
+| audio `codecpar` | the track's container values, overwritten by what `bale_demux_audio_params` marks valid (question 1) |
+| audio `codecpar->format` | derived here from codec, profile and bit depth; see below |
+| `extradata` | copied, with `AV_INPUT_BUFFER_PADDING_SIZE` zero bytes after it |
 | attachments | `bale_demux_read_attachment` into `extradata`, only with `UseEmbeddedSubtitleFonts` |
 | cover art | not read: `attached_pic` stays empty and the thumbnail is null. Bale doesn't use it |
 | format tags other than the title | none; `MetadataTags` holds only the title. Bale doesn't call it |
 
-Any audio or video track whose codec or parameters can't be filled fails the build, so the file falls back.
+Everything the handle owns (extradata, strings, the Dolby Vision record) is copied: `avformat_free_context`
+frees what it finds.
+
+**Sample format.** The wrapper reads it before the decoder has seen a packet: `CreateAudioStream` picks
+`request_sample_fmt` from it, and drops the track if it is still `NONE` after `avcodec_open2`. Decoders that set
+it only on their first frame would lose their track, so the builder fills it and the shadow compares it.
+
+**When the build fails**, and the file falls back:
+
+- an audio or video codec we can't map (cover art excluded);
+- an audio track with no sample rate or channel count from either source;
+- an AAC track where `bale_demux_audio_params` leaves the sample rate unsettled (implicit SBR). FFmpeg learns
+  it by decoding, and guessing wrong breaks the declared type. Rare, so falling back beats decoding here.
+
+A track with no packet in the probe window keeps its container values, as with FFmpeg, and fails nothing.
 
 ### Reading
 
@@ -89,11 +105,10 @@ Any audio or video track whose codec or parameters can't be filled fails the bui
 
 ## Before `=2` is coded: open questions
 
-1. **Audio parameters.** After `find_stream_info`, FFmpeg's audio `codecpar` has values from decoded frames:
-   channel layout, sample rate, profile (E-AC-3 Atmos, DTS-HD MA), bits per raw sample, bit rate. The wrapper
-   picks decoders and output types from them. The bale_demux track has only the container's values, and **no
-   shadow compares them**. Proposal: `bale_demux_audio_params`, the audio counterpart of
-   `bale_demux_video_params`, parsing the first frame's header.
+1. **Audio parameters.** Agreed with Bale: `bale_demux_audio_params` (additive, ABI stays 1; missing export =
+   fall back) gives codec, profile, sample rate, channels, channel mask, bit depths, bit rate and frame size with
+   a `valid` mask, aiming at FFmpeg 9.1's `codecpar` after `find_stream_info`. Until it exists **no shadow
+   compares them**.
 2. **Video parameters from the demuxer.** The codecpar shadow feeds the parser FFmpeg's own container values,
    so `bale_demux_video_params` itself is not yet compared.
 3. **Default tracks.** `av_find_best_stream` ranks by disposition, then internal probe counters that a built
