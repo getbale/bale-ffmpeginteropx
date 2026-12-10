@@ -203,11 +203,10 @@ public:
 
             BaleMpaBlock block{};
             auto result = api.decode(mpaHandle, frameData, frameSize, &block);
-            int64_t packetPts = pendingPts;
-            pendingPts = AV_NOPTS_VALUE; // later frames of the packet follow on the sample clock
 
             if (result == BALE_MPA_E_DATA || result == BALE_MPA_E_ARG)
             {
+                SkipPendingPts();
                 if (dataErrors++ < 5)
                 {
                     av_log(nullptr, AV_LOG_WARNING, "Bale audio: MPEG audio frame failed to decode (bale_gpu), continuing\n");
@@ -222,6 +221,7 @@ public:
                 {
                     av_log(nullptr, AV_LOG_WARNING, "Bale audio: MPEG audio frame format differs from the stream (bale_gpu), dropped\n");
                 }
+                SkipPendingPts();
                 continue;
             }
             if (result != BALE_MPA_BLOCK)
@@ -231,6 +231,8 @@ public:
                 break;
             }
 
+            int64_t packetPts = pendingPts;
+            pendingPts = AV_NOPTS_VALUE; // later frames of the packet follow on the sample clock
             hr = FillFrame(*avFrame, block, packetPts);
             if (SUCCEEDED(hr))
             {
@@ -276,12 +278,23 @@ private:
                 }
                 return false;
             }
+            frameSamples = header.layer == 1 ? 384 : 1152;
             frameData = data + pendingOffset;
             frameSize = std::min<size_t>(header.size, size - pendingOffset);
             pendingOffset += frameSize;
             return true;
         }
         return false;
+    }
+
+    // A dropped frame before the packet's first decoded one moves the packet's pts past it, so the
+    // next decoded frame keeps its place on the timeline instead of the clock from before (a seek).
+    void SkipPendingPts()
+    {
+        if (pendingPts != AV_NOPTS_VALUE && m_pAvCodecCtx->sample_rate > 0)
+        {
+            pendingPts += av_rescale_q(frameSamples, AVRational{ 1, m_pAvCodecCtx->sample_rate }, m_pAvStream->time_base);
+        }
     }
 
     HRESULT FillFrame(AVFrame* frame, const BaleMpaBlock& block, int64_t packetPts)
@@ -362,6 +375,7 @@ private:
     size_t pendingOffset = 0;
     int64_t pendingPts = AV_NOPTS_VALUE;
     int64_t nextFramePts = 0;
+    int frameSamples = 1152;
     unsigned dataErrors = 0;
     unsigned formatErrors = 0;
     unsigned freeFormatWarnings = 0;
