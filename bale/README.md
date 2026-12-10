@@ -1459,8 +1459,10 @@ Reasons: 1 no such input format in FFmpeg, 2 a bale_demux call failed, 3 audio o
 | 124 | end (ns) of a chapter whose end field 6 counts as expected; `stream` is the chapter | `AVChapter.end` |
 
 Since bale.134 the audio values come from `bale_demux_audio_params` (Bale c21a491b or later; without that export
-the build fails, reason 9), over the container's. AAC whose sample rate only decoding would tell, and Matroska
-AAC without a config, fail the build (reason 8). Ours has the container's ratio in 67/68 and 71/72 where the
+the build fails, reason 9), over the container's. VC-1 and WMV3 video fails the build too (reason 10): the
+bale.134 run found a key flag and 2 to 3 timestamps per 200 packets that differ from FFmpeg's parser.
+AAC whose sample rate only decoding would tell, and Matroska AAC without a config, fail the build
+(reason 8). Ours has the container's ratio in 67/68 and 71/72 where the
 container states one; FFmpeg has the bitstream's.
 
 Accepted differences, from the bale.133 console run:

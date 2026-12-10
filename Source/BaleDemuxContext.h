@@ -76,6 +76,7 @@ public:
         BadValue = 7,       // a value FFmpeg's structures cannot hold
         AacUnsettled = 8,   // AAC whose sample rate only decoding tells (unstated SBR), or Matroska AAC without a config
         NoAudioParams = 9,  // this bale_gpu has no bale_demux_audio_params
+        NotVerified = 10,   // a codec whose packets don't match libavformat's yet (VC-1, WMV3)
     };
 
     // Returns 0 and a context for Free, or a negative AVERROR with *out null.
@@ -209,6 +210,10 @@ private:
         bool played = !coverArt && (par->codec_type == AVMEDIA_TYPE_VIDEO || par->codec_type == AVMEDIA_TYPE_AUDIO);
         reason = CodecNotMapped;
         if (played && par->codec_id == AV_CODEC_ID_NONE) return AVERROR_DECODER_NOT_FOUND;
+
+        // FFmpeg's VC-1 parser gives some packets a key flag and a pts that bale_demux doesn't.
+        reason = NotVerified;
+        if (played && (par->codec_id == AV_CODEC_ID_VC1 || par->codec_id == AV_CODEC_ID_WMV3)) return AVERROR_PATCHWELCOME;
 
         switch (par->codec_type)
         {

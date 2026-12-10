@@ -68,6 +68,7 @@ it only on their first frame would lose their track, so the builder fills it and
 **When the build fails**, and the file falls back:
 
 - an audio or video codec we can't map (cover art excluded);
+- VC-1 or WMV3 video, until its packets match FFmpeg's;
 - an audio track with no sample rate or channel count from either source;
 - an AAC track where `bale_demux_audio_params` leaves the sample rate unsettled (implicit SBR). FFmpeg learns
   it by decoding, and guessing wrong breaks the declared type. Rare, so falling back beats decoding here;
