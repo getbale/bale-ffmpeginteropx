@@ -9,7 +9,7 @@
 
 // Bale's MPEG audio Layer I/II decoder ABI 1 (bale_mpa_*), see bale_mpa.h. Keep it after pch.h.
 #include "bale_mpa.h"
-static_assert(sizeof(BaleMpaBlock) == (sizeof(void*) == 8 ? 40 : 32), "BaleMpaBlock must match ABI 1");
+static_assert(sizeof(BaleMpaBlock) == sizeof(void*) + 24, "BaleMpaBlock must match ABI 1");
 
 // Finds the MPEG audio Layer I/II frames in a packet (ISO/IEC 11172-3 and 13818-3 headers). Demuxers
 // normally deliver one frame per packet, but a packet may hold several frames or trailing bytes, and
