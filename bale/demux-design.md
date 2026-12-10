@@ -1,7 +1,7 @@
-# `bale_demux=2`: playing from Bale's Rust demuxer (design)
+# `bale_demux=2`: playing from Bale's Rust demuxer
 
-Status: design, not implemented (`bale_demux=2` logs that and uses libavformat). The shadow modes it builds
-on are in [README.md](README.md), "Rust demuxer option (bale_demux)". MKV packets and seeks match FFmpeg's
+Status: implemented, opt-in; not run on the console yet (step 5 below). Logs and limits are in
+[README.md](README.md), "Playing (bale_demux=2)", next to the shadow modes it builds on. MKV packets and seeks match FFmpeg's
 in the shadow run of Bale 5c2ecc92 (17 MKV files, 0 mismatches).
 
 ## Scope
@@ -19,10 +19,10 @@ rewriting those would touch most upstream files. Two new headers:
 
 - **`BaleDemuxContext.h`** builds an `AVFormatContext` from an open bale_demux handle. `bale_demux=1` builds the
   same context next to libavformat's and compares the two, so the code that will play is what the shadow tests.
-- **`BaleDemuxReader.h`** is the packet source: `Read(AVPacket*)`, `Seek(stream, min, ts, max, flags)`.
+- **`BaleDemuxReader.h`** is the packet source: `Read(context, packet)`, `Seek(context, stream, min, ts, max, flags)`.
 
-`FFmpegReader` gets an optional `BaleDemuxReader`. Its one `av_read_frame` and four seek calls go through two
-private functions that use it when set, else libavformat. Nothing else in the reader changes.
+`FFmpegReader` gets an optional `BaleDemuxReader`. Its one `av_read_frame` and four seek calls go through
+three private functions that use it when set, else libavformat. Nothing else in the reader changes.
 
 ### Open
 
@@ -97,8 +97,9 @@ continues.
 - The handle is used only on the open thread, then under `demuxMutex`.
 - `BaleDemuxIo.aborted` returns the source's `isShuttingDown`, which is what `interrupt_callback` does today. A
   read already in progress has to return first, also as today.
-- `Close`: reader `Stop` and `Flush`, reader and providers released, context freed, handle destroyed, `IStream`
-  released.
+- `Close`: reader `Stop` and `Flush`, reader and providers released, handle destroyed, context freed, `IStream`
+  released. The handle goes before the context because reads look at `AVStream.discard`; destroying it waits for
+  a running read, and any read after it fails.
 
 ## Console limits it is sized for
 

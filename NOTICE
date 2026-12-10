@@ -35,6 +35,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleDemux.h
              Source/BaleDemuxContext.h
              Source/BaleDemuxPackets.h
+             Source/BaleDemuxReader.h
              Source/BaleMpa.h
              Source/bale_mpa.h (copied from Bale)
              Source/BalePcm.h

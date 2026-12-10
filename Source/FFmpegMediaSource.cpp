@@ -24,6 +24,7 @@
 #include "BaleDemux.h"
 #include "BaleDemuxContext.h"
 #include "BaleDemuxPackets.h"
+#include "BaleDemuxReader.h"
 #include "BaleStackTrace.h"
 #include "BalePcm.h"
 #include "BaleFlac.h"
@@ -224,7 +225,13 @@ namespace winrt::FFmpegInteropX::implementation
             avFormatCtx->interrupt_callback.opaque = this;
         }
 
-        if (SUCCEEDED(hr))
+        // Bale: bale_gpu's container demuxer in place of libavformat's.
+        if (SUCCEEDED(hr) && baleDemux == 2 && !config->IsFrameGrabber && !config->IsExternalSubtitleParser)
+        {
+            hr = OpenBaleDemux();
+        }
+
+        if (SUCCEEDED(hr) && !baleDemuxReader)
         {
             avFormatCtx->pb = avIOCtx;
             avFormatCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
@@ -583,11 +590,28 @@ namespace winrt::FFmpegInteropX::implementation
         }
     }
 
+    // Bale: opens fileStreamData with bale_demux and replaces avFormatCtx by a context built from it. When that
+    // fails, the stream is back at its start for libavformat; an error is returned only if it cannot go back.
+    HRESULT FFmpegMediaSource::OpenBaleDemux()
+    {
+        AVFormatContext* context = nullptr;
+        baleDemuxReader = BaleDemuxReader::Open(fileStreamData, baleDemuxFormats,
+            config->Subtitles().UseEmbeddedSubtitleFonts(), avFormatCtx->interrupt_callback, &context);
+        if (!baleDemuxReader)
+        {
+            return fileStreamData->Seek(LARGE_INTEGER{}, STREAM_SEEK_SET, nullptr);
+        }
+        avformat_free_context(avFormatCtx);
+        avFormatCtx = context;
+        av_dict_free(&avDict); // libavformat's options
+        return S_OK;
+    }
+
     HRESULT FFmpegMediaSource::InitFFmpegContext()
     {
         HRESULT hr = S_OK;
 
-        if (SUCCEEDED(hr))
+        if (SUCCEEDED(hr) && !baleDemuxReader)
         {
             if (avformat_find_stream_info(avFormatCtx, NULL) < 0)
             {
@@ -602,10 +626,6 @@ namespace winrt::FFmpegInteropX::implementation
             BaleDemux::Shadow(avFormatCtx, fileStreamData.get(), baleDemuxSource, baleDemuxFormats,
                 baleDemuxPackets > 0 ? &baleDemuxSession : nullptr, config->Subtitles().UseEmbeddedSubtitleFonts());
         }
-        else if (SUCCEEDED(hr) && baleDemux == 2)
-        {
-            av_log(nullptr, AV_LOG_INFO, "Bale demux: bale_demux=2 not implemented yet, using libavformat\n");
-        }
 
         if (SUCCEEDED(hr))
         {
@@ -613,6 +633,10 @@ namespace winrt::FFmpegInteropX::implementation
             if (m_pReader == nullptr)
             {
                 hr = E_OUTOFMEMORY;
+            }
+            else if (baleDemuxReader)
+            {
+                m_pReader->SetBaleDemuxReader(baleDemuxReader);
             }
             else if (baleDemuxSession)
             {
@@ -2375,6 +2399,15 @@ namespace winrt::FFmpegInteropX::implementation
         sampleProviders.clear();
         audioStreams.clear();
         videoStreams.clear();
+
+        if (baleDemuxReader)
+        {
+            // Bale: reads look at the context's streams, so end them (and the handle) before it is freed. A context
+            // built for bale_demux has no demuxer: avformat_close_input would close one that was never opened.
+            baleDemuxReader->Close();
+            baleDemuxReader = nullptr;
+            BaleDemuxContext::Free(&avFormatCtx);
+        }
 
         if (avFormatCtx)
         {

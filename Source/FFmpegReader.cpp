@@ -21,6 +21,7 @@
 #include "StreamBuffer.h"
 #include "UncompressedSampleProvider.h"
 #include "BaleDemuxPackets.h"
+#include "BaleDemuxReader.h"
 
 using namespace Concurrency;
 
@@ -39,6 +40,35 @@ void FFmpegReader::SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap)
 {
     std::lock_guard demuxLock(demuxMutex);
     baleDemuxTap = std::move(tap);
+}
+
+void FFmpegReader::SetBaleDemuxReader(std::shared_ptr<BaleDemuxReader> reader)
+{
+    std::lock_guard demuxLock(demuxMutex);
+    baleDemuxReader = std::move(reader);
+}
+
+int FFmpegReader::ReadFrame(AVPacket* avPacket)
+{
+    if (baleDemuxReader) return baleDemuxReader->Read(avFormatCtx, avPacket);
+    return av_read_frame(avFormatCtx, avPacket);
+}
+
+int FFmpegReader::SeekFrame(int streamIndex, int64_t timestamp, int flags)
+{
+    if (baleDemuxReader)
+    {
+        bool backward = (flags & AVSEEK_FLAG_BACKWARD) != 0;
+        return baleDemuxReader->Seek(avFormatCtx, streamIndex, backward ? INT64_MIN : timestamp, timestamp,
+            backward ? timestamp : INT64_MAX, flags);
+    }
+    return av_seek_frame(avFormatCtx, streamIndex, timestamp, flags);
+}
+
+int FFmpegReader::SeekFile(int streamIndex, int64_t min, int64_t timestamp, int64_t max, int flags)
+{
+    if (baleDemuxReader) return baleDemuxReader->Seek(avFormatCtx, streamIndex, min, timestamp, max, flags);
+    return avformat_seek_file(avFormatCtx, streamIndex, min, timestamp, max, flags);
 }
 
 void FFmpegReader::Start()
@@ -166,7 +196,7 @@ HRESULT FFmpegReader::Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan
         // Select the first valid stream either from video or audio
         auto stream = videoStream ? videoStream : audioStream;
         int64_t seekTarget = stream->ConvertPosition(position);
-        if (av_seek_frame(avFormatCtx, stream->StreamIndex(), seekTarget, AVSEEK_FLAG_BACKWARD) < 0)
+        if (SeekFrame(stream->StreamIndex(), seekTarget, AVSEEK_FLAG_BACKWARD) < 0)
         {
             hr = E_FAIL;
             DebugMessage(L" - ### Error while seeking\n");
@@ -239,7 +269,7 @@ HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, Time
         max = videoStream->ConvertPosition(referenceTime);
     }
 
-    if (avformat_seek_file(avFormatCtx, videoStream->StreamIndex(), min, seekTarget, max, 0) < 0)
+    if (SeekFile(videoStream->StreamIndex(), min, seekTarget, max, 0) < 0)
     {
         hr = E_FAIL;
         DebugMessage(L" - ### Error while seeking\n");
@@ -285,7 +315,7 @@ HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, Time
             min += videoStream->ConvertDuration(TimeSpan{ 50000000 });
             seekTarget += videoStream->ConvertDuration(TimeSpan{ 50000000 });
 
-            if (avformat_seek_file(avFormatCtx, videoStream->StreamIndex(), min, seekTarget, max, 0) < 0)
+            if (SeekFile(videoStream->StreamIndex(), min, seekTarget, max, 0) < 0)
             {
                 hr = E_FAIL;
                 DebugMessage(L" - ### Error while seeking\n");
@@ -324,7 +354,7 @@ HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, Time
                     if (audioPreroll.count() > 0 && config.General().FastSeekCleanAudio() && !isUriSource)
                     {
                         seekTarget = videoStream->ConvertPosition(audioTarget - audioPreroll);
-                        if (av_seek_frame(avFormatCtx, videoStream->StreamIndex(), seekTarget, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY) < 0)
+                        if (SeekFrame(videoStream->StreamIndex(), seekTarget, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY) < 0)
                         {
                             hr = E_FAIL;
                             DebugMessage(L" - ### Error while seeking\n");
@@ -547,7 +577,7 @@ int FFmpegReader::ReadPacket()
         return E_OUTOFMEMORY;
     }
 
-    auto ret = av_read_frame(avFormatCtx, avPacket);
+    auto ret = ReadFrame(avPacket);
     std::lock_guard lock(mutex);
     readResult = ret;
 

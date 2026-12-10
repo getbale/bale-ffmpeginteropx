@@ -14,6 +14,7 @@
 #include "GpuDecoderImagePool.h"
 
 class BaleDemuxPackets;
+class BaleDemuxReader;
 
 namespace winrt::FFmpegInteropX::implementation
 {
@@ -249,6 +250,7 @@ namespace winrt::FFmpegInteropX::implementation
         HRESULT CreateMediaStreamSource(IInputStream const& stream);
         HRESULT CreateMediaStreamSource(hstring const& uri);
         HRESULT InitFFmpegContext();
+        HRESULT OpenBaleDemux();
         MediaStreamSource CreateMediaStreamSource();
         MediaSource CreateMediaSource();
         std::shared_ptr<MediaSampleProvider> CreateAudioStream(AVStream* avStream, int index);
@@ -454,7 +456,8 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = shadow mode for bale_gpu's container demuxer (bale_demux_* ABI 1, BaleDemux.h): after
         // avformat_find_stream_info it is opened on a second view of a seekable stream, its format and
         // track fields compared with FFmpeg's, mismatches logged, and closed. 0 = upstream (nothing called).
-        // 2 (use it) is accepted but not implemented yet and behaves as 0.
+        // 2 = open, read and seek through it instead of libavformat, on a seekable stream (BaleDemuxReader.h);
+        // libavformat opens the stream when that fails.
         int baleDemux = 0;
         // Bale: BALE_DEMUX_FORMAT_* bits bale_demux may handle (1 Matroska/WebM, 2 MP4, 4 fMP4 stream, 8 MPEG-TS).
         int baleDemuxFormats = 1;
@@ -463,6 +466,9 @@ namespace winrt::FFmpegInteropX::implementation
         int baleDemuxPackets = 0;
         int baleDemuxSeekPackets = 200;
         std::shared_ptr<BaleDemuxPackets> baleDemuxPacketShadow;
+        // Bale (with bale_demux=2): set while avFormatCtx is the one BaleDemuxContext.h built, without a demuxer:
+        // it must not reach avformat_find_stream_info or avformat_close_input.
+        std::shared_ptr<BaleDemuxReader> baleDemuxReader;
         int baleSwr = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.

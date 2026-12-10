@@ -28,9 +28,8 @@ static_assert(BALE_DEMUX_KIND_VIDEO == AVMEDIA_TYPE_VIDEO && BALE_DEMUX_KIND_AUD
     BALE_DEMUX_KIND_ATTACHMENT == AVMEDIA_TYPE_ATTACHMENT, "BaleDemuxTrack.kind must be in AVMediaType order");
 static_assert(BALE_DEMUX_NOPTS == AV_NOPTS_VALUE, "bale_demux and FFmpeg share the unknown timestamp");
 
-// Builds an AVFormatContext from an open bale_demux handle, for bale_demux=2 to play from (bale/demux-design.md).
-// bale_demux=1 builds it too and compares it with libavformat's (BaleDemux::ShadowContext below); nothing plays
-// from it yet.
+// Builds an AVFormatContext from an open bale_demux handle, for bale_demux=2 to play from (bale/demux-design.md,
+// BaleDemuxReader.h). bale_demux=1 builds it too and compares it with libavformat's (BaleDemux::ShadowContext below).
 //
 // The context has no demuxer behind it (pb and priv_data are null): free it with Free, never with
 // avformat_close_input. It owns copies of everything; it doesn't refer to the handle after Build.
@@ -103,14 +102,6 @@ public:
         *context = nullptr;
     }
 
-private:
-    friend class BaleDemux;
-
-    struct Deleter
-    {
-        void operator()(AVFormatContext* context) const { avformat_free_context(context); }
-    };
-
     // The AVERROR for a BALE_DEMUX_E_* code (negative).
     static int ErrorFor(int32_t result)
     {
@@ -122,6 +113,14 @@ private:
         default: return AVERROR_INVALIDDATA;
         }
     }
+
+private:
+    friend class BaleDemux;
+
+    struct Deleter
+    {
+        void operator()(AVFormatContext* context) const { avformat_free_context(context); }
+    };
 
     static int BuildImpl(void* handle, bool readAttachments, AVFormatContext* context, int& stream, int& reason)
     {

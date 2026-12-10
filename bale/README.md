@@ -1350,8 +1350,8 @@ loader and comparison in `Source/BaleDemux.h`). ABI 1 handles Matroska/WebM.
 - `1` = shadow: libavformat demuxes as always. Right after `avformat_find_stream_info` the wrapper opens
   bale_demux on a second view of the same stream, compares the format and track fields, logs, and closes
   it. Playback is unchanged; every failure is logged and ignored.
-- `2` = use bale_demux instead of libavformat: not implemented yet. The value is accepted, behaves as 0
-  and logs `Bale demux: bale_demux=2 not implemented yet, using libavformat`.
+- `2` = open, read and seek through bale_demux instead of libavformat; a file it can't open falls back to
+  libavformat. See "Playing (bale_demux=2)" below.
 
 `bale_demux_formats` (decimal bit mask, 1..15, default 1) lists the `BALE_DEMUX_FORMAT_*` bits to try:
 1 Matroska/WebM, 8 MPEG-TS/M2TS (header e16e769e); later 2 MP4, 4 fragmented MP4 over a forward-only
@@ -1415,7 +1415,7 @@ passes CodecPrivate as extradata and FFmpeg has none (fields 14/15 skipped, one 
 
 ### Built context
 
-After that comparison (`result=0`), `bale_demux=1` also builds the `AVFormatContext` that `bale_demux=2` is to play
+After that comparison (`result=0`), `bale_demux=1` also builds the `AVFormatContext` that `bale_demux=2` plays
 from ([demux-design.md](demux-design.md)), compares it with libavformat's, and frees it
 (`Source/BaleDemuxContext.h`). Nothing plays from it. `ms` is the time to build it; it copies extradata and,
 with `UseEmbeddedSubtitleFonts`, the attachments (at most 32 MiB each), and no other payload.
@@ -1462,6 +1462,14 @@ Since bale.134 the audio values come from `bale_demux_audio_params` (Bale c21a49
 the build fails, reason 9), over the container's. AAC whose sample rate only decoding would tell, and Matroska
 AAC without a config, fail the build (reason 8). Ours has the container's ratio in 67/68 and 71/72 where the
 container states one; FFmpeg has the bitstream's.
+
+Accepted differences, from the bale.133 console run:
+
+- 78 (field order): nothing in the wrapper reads it.
+- 65 (stream aspect ratio): 0/1 against 1/1, which the wrapper reads the same.
+- 100 (seek preroll): nothing in the wrapper reads it.
+- 62, 63, 77 and 79 on MPEG-4 Part 2: `bale_codecpar` doesn't parse it. It is decoded in software, and the
+  decoder sets them.
 
 ### Packet comparison (bale_demux_packets)
 
@@ -1526,7 +1534,7 @@ stream's packet number in the window, `read_bytes` what bale_demux read from the
 | 45 | total size of those entries | their sizes |
 | 46 | CRC-32 over those entries in that order (0 = none) | their bytes |
 
-Side data mapping (`BaleDemux::AddPacketSideData`, which `bale_demux=2` is to use as well). It follows
+Side data mapping (`BaleDemux::AddPacketSideData`, which `bale_demux=2` uses as well). It follows
 FFmpeg 9.1's Matroska demuxer as read from its source, not copied:
 
 - New extradata becomes `AV_PKT_DATA_NEW_EXTRADATA` (bale_demux has none before MP4; FFmpeg's Matroska
@@ -1541,6 +1549,43 @@ Known limits against FFmpeg, from what ABI 1 carries: FFmpeg handles every Block
 same type replaces the earlier), ours only the first; and outside WebM FFmpeg skips an ID other than 1 that
 has no BlockAdditionMapping in the track and replaces a mapped ID with the mapping's type, which ours
 cannot see. A difference in field 44 or 46 may be one of these.
+
+### Playing (bale_demux=2)
+
+libavformat neither opens, reads nor seeks the file; libavcodec still decodes
+([demux-design.md](demux-design.md), `Source/BaleDemuxReader.h`). It applies to a seekable
+`IRandomAccessStream` whose format is in `bale_demux_formats`. URI and forward-only sources, the frame grabber
+and external subtitle files stay on libavformat. The shadow keys `bale_demux_packets` and
+`bale_demux_seek_packets` are ignored, as are libavformat options.
+
+The fallback is decided at open: the stream goes back to its start and libavformat opens it as without the
+key. Later there is no way back; read errors count against `SkipErrors` as with libavformat.
+
+    Bale demux: playing streams=%d open_ms=%lld build_ms=%lld read_bytes=%llu
+    Bale demux: fallback step=%d (%d)
+    Bale demux: closed packets=%lld errors=%lld seeks=%lld seek_errors=%lld resyncs=%u read_bytes=%llu
+
+`open_ms` is `bale_demux_open`, `build_ms` the context (the probe window is read there). `errors` counts failed
+reads (the end of the file is none), `resyncs` the damaged places bale_demux skipped. Fallback steps, and the code
+after them:
+
+| step | meaning | code |
+|---|---|---|
+| 1 | `bale_gpu.dll` or its bale_demux exports are missing | 0 |
+| 2 | no stream (0), or its first 4096 bytes can't be read | 0 or `BALE_DEMUX_E_IO` |
+| 3 | not a format in `bale_demux_formats` | `bale_demux_probe`'s result |
+| 4 | `bale_demux_open` failed | `BALE_DEMUX_E_*` |
+| 5 | building the context failed (a `context failed` line says why) | `AVERROR` |
+| 6 | exception | `HRESULT` |
+
+Limits:
+
+- Matroska/WebM, the default of `bale_demux_formats`. The MPEG-TS bit is accepted, but TS isn't validated.
+- Cover art isn't read: there is no thumbnail.
+- Of the file's tags only the title is read (`FormatInfo`, `MetadataTags`).
+- An HDR10+ payload that doesn't parse is left out; FFmpeg drops the packet.
+
+No payload is copied and no thread added. Not run on the console yet.
 
 ## DVD subtitle decoder in bale_gpu
 
