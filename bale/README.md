@@ -1257,6 +1257,28 @@ FFmpeg decodes as before. Linux A/B: identical to FFmpeg 7.1 on all 289 packets 
 DVD rip and hand-built SPUs covering forced, delayed, faded, recoloured, partly transparent and empty
 subtitles); 0 panics over 500k mutated packets and CodecPrivate strings. Console untested.
 
+## DVB subtitle decoder in bale_gpu
+
+`bale_sub_dvb_decoder=1` (0..1, unset/0 = FFmpeg's `dvbsub` decoder, as upstream) decodes DVB
+subtitles (ETSI EN 300 743, `AV_CODEC_ID_DVB_SUBTITLE`) with `bale_sub_dvb_*` ABI 1 in Bale's
+`bale_gpu.dll` (Bale's own Rust decoder; contract in `Source/bale_sub_dvb.h`, loader in
+`Source/BaleSubDvb.h`). Like the DVD key it applies only to the stream that feeds Bale's bitmap
+subtitle sink; the ImageCue path stays on avcodec. The handle is created from the codec extradata
+(CodecPrivate: page ids), each packet goes to `bale_sub_dvb_decode`, and an event is pushed with the
+avcodec path's timing: start = packet pts (+0); end = pts + page_time_out, or the packet duration when
+the time-out is 0, else open-ended. An event with no rects is pushed as a clear, as the avcodec path
+pushes FFmpeg's empty subtitle. The canvas is the decoder's (display definition, else 720x576). `NONE`
+(state-only packets) pushes nothing; `E_DATA`/`E_SIZE` packets are dropped (first 5 logged), segments
+before the bad one stay applied. Every flush and seek calls `bale_sub_dvb_reset`, dropping page,
+region, CLUT and display-definition state; after a seek the next full page repaints. There is no forced flag.
+
+Logs `Bale subtitles: DVB stream N decoded by bale_gpu`, or `Bale subtitles: DVB stream N bale_gpu
+decoder unavailable (reason), FFmpeg decodes`. Linux A/B against FFmpeg 9.0.2: 640 of 656 packets in
+32 fixtures identical (a real broadcast sample and hand-built sets); the other 16 are four deliberate
+standard-following differences listed in the header (default CLUT instead of a grey ramp, last
+reduced CLUT entry applied, non-modifying-colour pixels keep x advancing, canvas always the display
+definition or 720x576). Console untested.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
