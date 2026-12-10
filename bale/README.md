@@ -402,6 +402,15 @@ skip heuristic, which needs the session position, is off in this mode. A session
 when set, keeps upstream behaviour. Each such seek logs
 `Bale seek: sessionless fast seek target=.. landed=.. ms`.
 
+## Start stack diagnostics option
+
+`bale_debug_start_stack` = `"N"` (0..64, default `"0"` = off) logs the calling thread's stack for the
+first N `MediaStreamSource` Starting events and for every stream switch, as
+`Bale stack: starting <n> #<frame> <module>+0x<offset>` (`switch` for a switch). Only a module's file
+name is logged, never its path. It shows which Media Foundation component drives a source restart on
+the Xbox, where neither symbols nor ETW are available (found while chasing a restart loop after an
+audio switch into E-AC-3). Debug only; it costs one stack walk per logged event.
+
 ## GPU AV1 decoder option (rav1g)
 
 `MediaSourceConfig.FFmpegOptions["bale_av1_decoder"]` accepts decimal strings: `"0"` =

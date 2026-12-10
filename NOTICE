@@ -21,6 +21,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleThreadBoost.h
              Source/BaleToneMap.h
              Source/BaleAudioTap.h
+             Source/BaleStackTrace.h
              Source/bale_audio_tap.h (copied from Bale)
              Source/BaleAlac.h
              Source/bale_alac.h

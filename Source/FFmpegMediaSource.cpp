@@ -21,6 +21,7 @@
 #include "BaleAlac.h"
 #include "BaleMpa.h"
 #include "BaleCodecPar.h"
+#include "BaleStackTrace.h"
 #include "BalePcm.h"
 #include "BaleFlac.h"
 #include "BaleOpus.h"
@@ -3006,6 +3007,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_gpu_output_images") { target = &baleGpuOutputImages; minimum = 0; maximum = 16; }
         else if (key == "bale_gpu_output_textures") { target = &baleGpuOutputTextures; minimum = 0; maximum = 64; }
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
+        else if (key == "bale_debug_start_stack") { target = &baleDebugStartStack; minimum = 0; maximum = 64; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
         else if (key == "bale_start_repeat_guard") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
@@ -3364,6 +3366,11 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: a GPU decoder waiting for an output image (e.g. while paused) may hold `mutex` on the
         // sample thread; end that wait first. The streams resume below.
         CancelGpuDecoderWaits();
+        if (baleDebugStartStack > 0 && baleDebugStartsLogged < baleDebugStartStack)
+        {
+            // Bale diagnostics: which Media Foundation component drives this Start (e.g. a restart loop).
+            BaleStackTrace::Log("starting", ++baleDebugStartsLogged);
+        }
         std::lock_guard lock(mutex);
         if (isClosed)
         {
@@ -3688,6 +3695,10 @@ namespace winrt::FFmpegInteropX::implementation
 
     void FFmpegMediaSource::OnSwitchStreamsRequested(MediaStreamSource const& sender, MediaStreamSourceSwitchStreamsRequestedEventArgs const& args)
     {
+        if (baleDebugStartStack > 0)
+        {
+            BaleStackTrace::Log("switch", baleDebugStartsLogged);
+        }
         UNREFERENCED_PARAMETER(sender);
         std::lock_guard lock(mutex);
         if (isClosed)

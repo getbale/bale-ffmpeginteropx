@@ -386,6 +386,10 @@ namespace winrt::FFmpegInteropX::implementation
         int baleGpuOutputImages = 0;
         // Bale: fast seek without a MediaPlaybackSession (e.g. IMFMediaEngine), backward-only.
         int baleFastSeekWithoutSession = 0;
+        // Bale diagnostics: log the caller's stack (module+offset) for the first N Starting events and
+        // every stream switch (0 = off, at most 64).
+        int baleDebugStartStack = 0;
+        int baleDebugStartsLogged = 0;
         // Bale diagnostics: samples handed to Media Foundation since the last Starting, per stream.
         int startVideoSamples = 0;
         int startAudioSamples = 0;
