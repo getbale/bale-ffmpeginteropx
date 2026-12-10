@@ -1099,6 +1099,35 @@ vectors; SILK bit-exact with libopus, CELT 62-68 dB from libopus (like FFmpeg's 
 per audio second 2.8 / 12.0 / 0.65 / 2.6 ms (stereo CELT, 7.1, mono SILK, stereo hybrid) against
 3.6 / 12.9 / 1.7 / 4.2 ms for libopus via the FFmpeg CLI. Console untested.
 
+## Vorbis decoder in bale_gpu
+
+`bale_vorbis_decoder=1` (0..1, unset/0 = FFmpeg's `vorbis` decoder, as upstream) decodes Vorbis
+streams with `bale_vorbis_*` ABI 1 in Bale's `bale_gpu.dll` (the Rust `lewton` crate; contract in
+`Source/bale_vorbis.h`). The codec extradata is split into the three header packets as FFmpeg's
+`avpriv_split_xiph_headers` accepts it (Xiph lacing, or three 16-bit big-endian length-prefixed
+headers), bounds-checked; the identification and setup headers go to `bale_vorbis_create`, the
+comment header is never parsed. Extradata that doesn't split, a header without its `vorbis` magic or
+one larger than 1 MiB keeps FFmpeg. `BaleVorbisAudioSampleProvider` (`Source/BaleVorbis.h`) decodes
+each packet and copies the block once into an `AVFrame` in the codec context's sample format (FLTP
+from FFmpeg's decoder, deinterleaved; FLT copied), with the block's channel mask and rate (a channel
+count or rate that differs from the codec context fails the stream).
+
+Timing: lewton splits samples across packets differently from FFmpeg at block-size changes (never in
+total), so frames are stamped from a running clock, not from packet pts. The first packet after a
+create or flush that yields samples anchors it (its pts, which is the pts FFmpeg gives its first
+frame; the priming packet before it yields nothing), and each frame starts at anchor + decoded
+samples since then / rate in the stream time base. Start-skipped samples count on the clock (as
+`decode.c` moves a trimmed frame later by them), end padding does not. `AV_PKT_DATA_SKIP_SAMPLES`
+start skip and end padding are applied as for Opus above. Decode errors (`E_DATA`) are logged (first
+5) and the packet dropped. Flush resets the decoder, the clock and the pending skip after the base
+flush. `FFmpegAudioFilters` are not applied on this path.
+
+Logs `Bale audio: Vorbis stream N decoded by bale_gpu (C ch R Hz)`, or `Bale audio: Vorbis stream N:
+bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, `extradata`,
+`create failed`) and FFmpeg decodes as before. Linux A/B (lewton 0.10.2 with header limits patched;
+libvorbis streams, mono to 7.1, 22.05-96 kHz, q0-q10): ~131 dB SNR vs FFmpeg's decoder, same total
+sample count; about 3x FFmpeg's decode time, under 1% of a core for 5.1. Console untested.
+
 ## Audio conversion in bale_gpu
 
 `bale_swr=1` (0..1, unset/0 = libswresample, as upstream) converts decoded audio with `bale_swr_*` ABI 1
