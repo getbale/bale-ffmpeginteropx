@@ -87,6 +87,9 @@ A track with no packet in the probe window keeps its container values, as with F
 
 `avformat_seek_file(min, ts, max, flags)` maps straight to `bale_demux_seek`; `av_seek_frame` becomes
 `(INT64_MIN, ts, ts)` with BACKWARD. A forward seek with no keyframe at or after `min` fails, like FFmpeg.
+`BALE_DEMUX_E_SEEK` (-7) from a seekable source is that plain failure, not a reason to reopen. The handle then
+reads on where it was (FFmpeg has already moved), and `FFmpegReader` doesn't flush on a failed seek, so playback
+continues.
 
 ### Threads, abort and close
 

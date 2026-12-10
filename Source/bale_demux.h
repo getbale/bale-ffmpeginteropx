@@ -137,7 +137,8 @@ extern "C" {
 #define BALE_DEMUX_E_LIMIT (-6)         /* a size above a BaleDemuxConfig limit; at open: fall back; in
                                            read_packet the block (MPEG-TS: the PES) holding the packet is
                                            skipped and the next call continues after it */
-#define BALE_DEMUX_E_SEEK (-7)          /* the operation needs a backward read on a forward-only source */
+#define BALE_DEMUX_E_SEEK (-7)          /* the operation needs a backward read on a forward-only source, or a
+                                           seek found no place to land (see bale_demux_seek) */
 #define BALE_DEMUX_E_ABORTED (-8)       /* io->aborted returned nonzero (AVIOInterruptCB equivalent) */
 
 #define BALE_DEMUX_NOPTS INT64_MIN
@@ -438,15 +439,17 @@ int32_t bale_demux_read_packet(void* handle, BaleDemuxPacket* out);
    have no read_seek2, so libavformat falls back to av_seek_frame: BACKWARD when ts is further from min_ts than
    from max_ts (unsigned distances; INT64_MIN/INT64_MAX ends count as far), forward otherwise. The wrapper's
    forward seek (min_ts between the position and ts, max_ts INT64_MAX) is forward; its backward seek
-   (INT64_MIN, ts) and av_seek_frame(BACKWARD), (INT64_MIN, ts, ts), are backward. min_ts/max_ts do nothing else.
+   (INT64_MIN, ts) and av_seek_frame(BACKWARD), (INT64_MIN, ts, ts), are backward. min_ts/max_ts do nothing else, except
+   that min_ts bounds a Matroska forward seek past the last keyframe (below).
    Matroska: ts is raised to the first index entry; backward lands on the last keyframe of `track` at or before
    ts, forward on the first at or after it (Cues, else every keyframe: a one-time cluster scan plus a walk);
-   when a forward seek finds none, on the last at or before ts (avformat_seek_file's retry; FFmpeg fails the
-   seek instead when no keyframe is at or after min_ts either). track = -1 uses the first
+   when a forward seek finds none, on the last keyframe if that is at or after min_ts (avformat_seek_file's
+   retry), else the seek fails with E_SEEK, as FFmpeg fails it: a forward seek never lands before min_ts (a
+   backward one ignores min_ts). track = -1 uses the first
    non-discarded video track, else the first non-discarded track (none: no keyframe wait). Queued frames,
    partial laces and per-codec duration state are dropped. E_SEEK on a forward-only source (the app
    remounts instead, as it does today). E_ARG for an attachment or cover-art track, a discarded track or
-   min_ts > max_ts. Never returns EOF. On any error (E_DATA/E_IO/E_LIMIT while loading the index) the
+   min_ts > max_ts. Never returns EOF. On any error (no keyframe to land on, E_DATA/E_IO/E_LIMIT while loading the index) the
    handle reads on exactly where it was, queued packets included. With BALE_DEMUX_SEEK_ANY the keyframe
    drop rule is not applied; Matroska instead drops whole audio/video blocks before ts until the first one at
    or after ts (subtitles pass), as FFmpeg does. Discarding the track a seek waits on ends the wait.
