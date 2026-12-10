@@ -1,0 +1,400 @@
+#ifndef BALE_DEMUX_H
+#define BALE_DEMUX_H
+
+/* Container demux in Bale's bale_gpu.dll (bale_demux_*), ABI 1.
+   Bale's own Rust demuxers, an alternative to libavformat that this fork uses when
+   MediaSourceConfig.FFmpegOptions has bale_demux set (see "Option" below) and every export resolves.
+   ABI 1 covers Matroska/WebM; MP4 and MPEG-TS take the same calls later (BALE_DEMUX_FORMAT_*).
+
+   Output follows FFmpeg's demuxer as the wrapper sees it (measured with ffprobe 9.0.2, not translated):
+   - stream indices: tracks in file order, then attachments (AVFormatContext.streams order);
+   - time base 1/1000 (TimestampScale reduced); pts per frame, laced frames included: with a known block
+     duration D (BlockDuration, else DefaultDuration x frames, floored to ticks) frame i of n starts at
+     block + floor(i*D/n); otherwise each frame ends where the next starts, using the frame's own sample
+     count floored to ticks;
+   - CodecDelay is subtracted from every audio timestamp (rounded half up to ticks) and given as
+     initial_padding and as skip_samples on the first packet; DiscardPadding becomes discard_padding on
+     the block's last frame and the duration is left as the container states it;
+   - video dts is BALE_DEMUX_NOPTS (Matroska stores none; FFmpeg's guessed dts comes from its generic
+     layer and the wrapper does not use it), audio/subtitle dts = pts;
+   - after a seek, audio and video packets before the seek track's first keyframe are dropped; packets
+     after it are kept even if their pts is earlier; subtitles are not dropped.
+   Known deliberate differences are listed in the A/B report (MP3 BlockDuration, first AAC duration).
+
+   IO model: synchronous, positional pull. The caller's read_at runs on the calling thread only, inside
+   open/read_packet/seek/read_attachment. Header elements go through one internal buffer of
+   read_chunk bytes (default 64 KiB); the part of a frame payload not already in that buffer is read
+   straight into packet memory when it is read_chunk/2 or more, otherwise copied out of the buffer: one
+   copy per payload byte in all cases (no AVIO bounce buffer). Content-encoded (zlib) frames are inflated
+   into a temporary buffer first. Every packet memory carries its own read; nothing is read twice.
+
+   Errors and panics: every export checks its pointers and struct sizes first; E_ARG writes nothing, and
+   so do EOF and the other errors (outputs are written only on success). An internal panic is caught and
+   returns E_DATA; the handle is then poisoned (every later call but destroy returns E_DATA; destroy still
+   releases the packet memory it holds).
+
+   Layout: explicit padding (reserved fields, written as zero), fixed x64 offsets (Xbox / Windows x64 MSVC; the
+   same under the System V x64 ABI of the Linux tests). Growth (ABI 1.x): fields are only ever appended. Each
+   struct with struct_size must have it set to at least its BALE_DEMUX_*_SIZE_1; bale_gpu reads and writes only
+   the ABI 1 bytes, so a larger caller struct keeps its extra bytes untouched.
+
+   Threading: a handle is used by one thread at a time (the wrapper already serialises demux under
+   FFmpegReader's demuxMutex); different handles are independent. No internal threads. No call logs
+   anything; bale_demux_stats gives fixed counters for the caller's own fixed-string log lines.
+
+   Option: MediaSourceConfig.FFmpegOptions bale_demux (decimal, 0-2, default 0):
+     0 = upstream behaviour (libavformat only; nothing here is called);
+     1 = shadow: libavformat demuxes; after avformat_find_stream_info the seam also opens bale_demux on
+         a second view of the same stream, compares the format and track fields (count, codec, time
+         base, extradata CRC, start_time, duration, disposition, language), logs one fixed line per
+         mismatch and closes it. No packets are read twice;
+     2 = use bale_demux for the formats in bale_demux_formats when probe and open succeed; any open
+         failure falls back to libavformat on the same stream (rewound), so 2 never loses playback.
+   bale_demux_formats (decimal bit mask, 1-15, default 1): which BALE_DEMUX_FORMAT_* bits to try
+   (1 Matroska/WebM; later 2 MP4, 4 fragmented MP4 over a forward-only stream, 8 MPEG-TS). */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "bale_codecpar.h" /* BaleContainerVideo, BaleVideoParams, BALE_CODEC_* (video codec numbers) */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Results. Values >= 0 are success. */
+#define BALE_DEMUX_OK 0
+#define BALE_DEMUX_EOF 1                /* read_packet: no more packets */
+#define BALE_DEMUX_E_ARG (-1)           /* null handle/pointer, struct_size too small, index out of range */
+#define BALE_DEMUX_E_DATA (-2)          /* malformed data. At open: not usable, fall back to FFmpeg. In
+                                           read_packet: the bad element is skipped and the next call resyncs
+                                           at the next cluster (the wrapper's SkipErrors counter applies;
+                                           forward-only: scans on from the bytes not yet read) */
+#define BALE_DEMUX_E_IO (-3)            /* read_at returned an error; seekable source: the handle is usable
+                                           after seek/reset; forward-only source: every later read_packet
+                                           returns E_SEEK (the wrapper remounts) */
+#define BALE_DEMUX_E_UNSUPPORTED (-4)   /* valid file using a feature ABI 1 does not handle (content
+                                           encryption, an unknown ContentCompression, EBMLMaxSizeLength > 8);
+                                           at open: fall back to FFmpeg */
+#define BALE_DEMUX_E_NOMEM (-5)         /* the allocator returned NULL */
+#define BALE_DEMUX_E_LIMIT (-6)         /* a size above a BaleDemuxConfig limit; at open: fall back; in
+                                           read_packet the block holding the packet is skipped and the next
+                                           call continues after it */
+#define BALE_DEMUX_E_SEEK (-7)          /* the operation needs a backward read on a forward-only source */
+#define BALE_DEMUX_E_ABORTED (-8)       /* io->aborted returned nonzero (AVIOInterruptCB equivalent) */
+
+#define BALE_DEMUX_NOPTS INT64_MIN
+#define BALE_DEMUX_UNKNOWN_SIZE UINT64_MAX
+/* Zeroed bytes after every packet's data, as libavcodec requires (AV_INPUT_BUFFER_PADDING_SIZE). */
+#define BALE_DEMUX_PADDING 64
+
+/* Formats: bale_demux_probe result, BaleDemuxFormat.format, the bale_demux_formats mask bits. */
+#define BALE_DEMUX_FORMAT_NONE 0
+#define BALE_DEMUX_FORMAT_MATROSKA 1u   /* Matroska and WebM (ABI 1) */
+#define BALE_DEMUX_FORMAT_MP4 2u        /* ISO BMFF, progressive and fragmented, seekable source (later) */
+#define BALE_DEMUX_FORMAT_FMP4_STREAM 4u /* fragmented MP4 on a forward-only source (later) */
+#define BALE_DEMUX_FORMAT_MPEGTS 8u     /* 188- and 192-byte (M2TS) transport streams (later) */
+
+/* ABI 1 struct sizes (struct_size must be at least these). */
+#define BALE_DEMUX_IO_SIZE_1 56u
+#define BALE_DEMUX_CONFIG_SIZE_1 48u
+#define BALE_DEMUX_FORMAT_SIZE_1 80u
+#define BALE_DEMUX_TRACK_SIZE_1 200u
+#define BALE_DEMUX_CHAPTER_SIZE_1 56u
+#define BALE_DEMUX_PACKET_SIZE_1 144u
+#define BALE_DEMUX_STATS_SIZE_1 64u
+
+/* Track kinds (AVMediaType order, attachment last). */
+#define BALE_DEMUX_KIND_VIDEO 0
+#define BALE_DEMUX_KIND_AUDIO 1
+#define BALE_DEMUX_KIND_DATA 2
+#define BALE_DEMUX_KIND_SUBTITLE 3
+#define BALE_DEMUX_KIND_ATTACHMENT 4
+
+/* Audio and subtitle codecs (BaleDemuxTrack.codec). Video codecs use bale_codecpar's BALE_CODEC_*
+   (1-255); 0 = not in these lists (codec_name still says what FFmpeg would call it). */
+#define BALE_DEMUX_CODEC_AAC 0x101
+#define BALE_DEMUX_CODEC_AC3 0x102
+#define BALE_DEMUX_CODEC_EAC3 0x103
+#define BALE_DEMUX_CODEC_DTS 0x104
+#define BALE_DEMUX_CODEC_TRUEHD 0x105
+#define BALE_DEMUX_CODEC_MP3 0x106
+#define BALE_DEMUX_CODEC_MP2 0x107
+#define BALE_DEMUX_CODEC_MP1 0x108
+#define BALE_DEMUX_CODEC_OPUS 0x109
+#define BALE_DEMUX_CODEC_VORBIS 0x10A
+#define BALE_DEMUX_CODEC_FLAC 0x10B
+#define BALE_DEMUX_CODEC_ALAC 0x10C
+#define BALE_DEMUX_CODEC_PCM_S16LE 0x10D
+#define BALE_DEMUX_CODEC_PCM_S16BE 0x10E
+#define BALE_DEMUX_CODEC_PCM_S24LE 0x10F
+#define BALE_DEMUX_CODEC_PCM_S24BE 0x110
+#define BALE_DEMUX_CODEC_PCM_S32LE 0x111
+#define BALE_DEMUX_CODEC_PCM_S32BE 0x112
+#define BALE_DEMUX_CODEC_PCM_F32LE 0x113
+#define BALE_DEMUX_CODEC_PCM_F64LE 0x114
+#define BALE_DEMUX_CODEC_PCM_U8 0x115
+#define BALE_DEMUX_CODEC_SUBRIP 0x201
+#define BALE_DEMUX_CODEC_ASS 0x202
+#define BALE_DEMUX_CODEC_WEBVTT 0x203
+#define BALE_DEMUX_CODEC_DVD_SUBTITLE 0x204
+#define BALE_DEMUX_CODEC_DVB_SUBTITLE 0x205
+#define BALE_DEMUX_CODEC_HDMV_PGS 0x206
+#define BALE_DEMUX_CODEC_MOV_TEXT 0x207
+#define BALE_DEMUX_CODEC_ATTACHMENT 0x301 /* fonts and other files; image attachments are video tracks */
+#define BALE_DEMUX_CODEC_MJPEG 0x302      /* cover art (FFmpeg: video stream, disposition ATTACHED_PIC) */
+#define BALE_DEMUX_CODEC_PNG 0x303
+
+/* BaleDemuxIo.flags */
+#define BALE_DEMUX_IO_SEEKABLE 1u /* read_at accepts any offset. Without it the source is forward-only
+                                     (an IInputStream): offsets never go below the end of the last read;
+                                     a forward gap is the callee's to skip (read and drop) */
+
+/* Source. read_at fills buf[0..size) from absolute byte offset `offset` and returns the bytes read:
+   size, or fewer only at the end of the source; 0 = at or past the end; negative = error (the demuxer
+   returns E_IO and keeps no partial packet). It may block (network); it is never called concurrently
+   for one handle. aborted may be NULL; it is checked before each read_at and between clusters. */
+typedef struct BaleDemuxIo {
+    uint32_t struct_size;                                                          /*  0 */
+    uint32_t flags;                                                                /*  4 */
+    uint64_t size;                                                                 /*  8: total bytes or BALE_DEMUX_UNKNOWN_SIZE */
+    void* opaque;                                                                  /* 16 */
+    int64_t (*read_at)(void* opaque, uint64_t offset, uint8_t* buf, uint64_t size); /* 24 */
+    int32_t (*aborted)(void* opaque);                                              /* 32 */
+    uint32_t reserved[4];                                                          /* 40: zero */
+} BaleDemuxIo;                                                                     /* 56 */
+
+/* Packet memory. alloc returns at least size + BALE_DEMUX_PADDING writable bytes and a token, or NULL.
+   The demuxer writes the payload, zeroes the padding and hands data and token out in BaleDemuxPacket;
+   from then on the caller owns them. release is called only for memory the demuxer never hands out
+   (a read error or a seek in the middle of a block). The wrapper implements alloc with
+   av_buffer_alloc(size + AV_INPUT_BUFFER_PADDING_SIZE), token = the AVBufferRef, and wraps the packet
+   with pkt->buf = token: no copy between demuxer and decoder. Called on the demuxing thread only. */
+typedef struct BaleDemuxAlloc {
+    void* opaque;                                                     /*  0 */
+    uint8_t* (*alloc)(void* opaque, uint64_t size, void** token);     /*  8 */
+    void (*release)(void* opaque, void* token);                       /* 16 */
+} BaleDemuxAlloc;                                                     /* 24 */
+
+/* BaleDemuxConfig.flags */
+#define BALE_DEMUX_CFG_EAGER_INDEX 1u /* read the seek index (Cues) at open; default: on the first seek, as
+                                         FFmpeg (saves one remote range read at open on direct play) */
+
+/* Limits; 0 = the default given. Each is a bound for malformed input, not a buffer that is allocated. */
+typedef struct BaleDemuxConfig {
+    uint32_t struct_size;        /*  0 */
+    uint32_t flags;              /*  4 */
+    uint32_t max_packet_bytes;   /*  8: default 32 MiB. Largest legitimate frames seen: ~4 MB (UHD Blu-ray
+                                    HEVC intra at 128 Mbit/s peaks); 32 MiB is <1% of the 3328 MiB app
+                                    budget, so a corrupt size field cannot exhaust shared CPU/GPU memory */
+    uint32_t max_header_bytes;   /* 12: default 16 MiB, all Tracks/Tags/Chapters/CodecPrivate together.
+                                    Attachments do not count: they are never read at open */
+    uint32_t max_index_entries;  /* 16: default 1 << 20 (24 MiB at 24 bytes each). A 3-hour file with
+                                    one cue per second per track has ~11k per track */
+    uint32_t read_chunk;         /* 20: header buffer, default 65536, clamped to 4 KiB-16 MiB. All 17 real MKV/WebM samples had
+                                    EBML header + SeekHead + Info + Tracks inside the first 64 KiB, so
+                                    open costs one read (plus the Cues/Tags targets of the SeekHead).
+                                    64 KiB sits inside one 1 MiB block of bale-core's range cache */
+    uint32_t reserved[6];        /* 24: zero */
+} BaleDemuxConfig;               /* 48 */
+
+/* BaleDemuxFormat.flags */
+#define BALE_DEMUX_FMT_INDEX 1u  /* a seek index exists (Cues); without it the first seek scans cluster
+                                    headers once (payloads skipped) and keeps what it saw */
+#define BALE_DEMUX_FMT_LIVE 2u   /* unknown-size Segment or Clusters: duration may be NOPTS */
+
+typedef struct BaleDemuxFormat {
+    uint32_t struct_size;  /*  0 */
+    uint32_t format;       /*  4: BALE_DEMUX_FORMAT_* */
+    const char* name;      /*  8: FFmpeg's AVInputFormat.name ("matroska,webm"), static */
+    uint32_t nb_tracks;    /* 16: = AVFormatContext.nb_streams (attachments included) */
+    uint32_t nb_chapters;  /* 20: first edition only, as FFmpeg */
+    int64_t start_time;    /* 24: microseconds (AV_TIME_BASE): earliest audio/video start, see track.
+                              The first bale_demux_format/bale_demux_track call reads packets ahead until
+                              every audio/video track has 8 (at most 2000 packets or max_packet_bytes
+                              queued); they stay queued for read_packet, nothing is read twice */
+    int64_t duration;      /* 32: microseconds; Segment Info Duration, NOPTS if absent */
+    int64_t bit_rate;      /* 40: bits/s from size and duration, 0 = unknown */
+    const char* title;     /* 48: Segment Info Title, UTF-8, NUL-terminated, NULL = none; owned by the handle */
+    uint32_t flags;        /* 56 */
+    uint32_t reserved[5];  /* 60: zero */
+} BaleDemuxFormat;         /* 80 */
+
+/* BaleDemuxTrack.flags */
+#define BALE_DEMUX_TRACK_ATTACHED_PIC 1u /* image attachment shown as a video track; its bytes come from
+                                            bale_demux_read_attachment (the seam fills AVStream.attached_pic) */
+#define BALE_DEMUX_TRACK_ENCODED 2u      /* ContentEncoding (header stripping or zlib) is undone per packet */
+
+/* One AVStream. Strings and extradata are owned by the handle and valid until destroy. */
+typedef struct BaleDemuxTrack {
+    uint32_t struct_size;            /*   0 */
+    uint32_t index;                  /*   4: = AVStream.index */
+    uint32_t kind;                   /*   8: BALE_DEMUX_KIND_* */
+    uint32_t codec;                  /*  12: BALE_CODEC_* / BALE_DEMUX_CODEC_*, 0 = other */
+    const char* codec_name;          /*  16: FFmpeg's codec name ("h264", "dvd_subtitle"), static; the
+                                             container's CodecID when FFmpeg has none; attachments by MIME
+                                             type as FFmpeg ("ttf", "otf"), "" when FFmpeg has none */
+    uint32_t time_base_num;          /*  24 */
+    uint32_t time_base_den;          /*  28 */
+    int64_t start_time;              /*  32: time base; first pts + skip_samples rescaled (rounded), as
+                                             FFmpeg; subtitles, cover art and attachments get the format
+                                             start; NOPTS = unknown */
+    int64_t duration;                /*  40: time base; NOPTS = unknown */
+    uint32_t disposition;            /*  48: AV_DISPOSITION_* values (default 1, original 4, comment 8,
+                                             forced 0x40, hearing 0x80, visual 0x100, attached_pic 0x400) */
+    char language[4];                /*  52: ISO 639-2 + NUL from the Language element (spec default
+                                             "eng" when absent; LanguageBCP47 ignored, as FFmpeg);
+                                             "" when "und" */
+    const char* title;               /*  56: Name, UTF-8, NUL-terminated, NULL = none */
+    const uint8_t* extradata;        /*  64: in FFmpeg's form (codecpar.extradata): VFW minus the
+                                             40-byte BITMAPINFOHEADER, ACM cbSize bytes, ALAC with its
+                                             12-byte atom header, FLAC the 34-byte STREAMINFO, VP8/VP9
+                                             none, otherwise CodecPrivate; NULL = none */
+    uint64_t extradata_size;         /*  72 */
+    uint32_t codec_tag;              /*  80: fourcc FFmpeg would set (VFW biCompression, ACM wFormatTag), 0 */
+    uint32_t bit_rate;               /*  84: bits/s, 0 = unknown */
+    uint32_t sample_rate;            /*  88: audio */
+    uint32_t channels;               /*  92 */
+    uint64_t channel_mask;           /*  96: AV_CH_* bits when the container states a layout, 0 = by count */
+    uint32_t bits_per_coded_sample;  /* 104: BitDepth, 0 */
+    uint32_t block_align;            /* 108: ACM nBlockAlign, 0 */
+    uint32_t frame_size;             /* 112: samples per frame when fixed (AAC 1024/960, AC-3 1536), 0 */
+    uint32_t initial_padding;        /* 116: samples (CodecDelay) = codecpar.initial_padding */
+    uint32_t trailing_padding;       /* 120: samples, 0 (MKV states it per block, see packet) */
+    uint32_t seek_preroll;           /* 124: samples (SeekPreRoll), = codecpar.seek_preroll */
+    uint32_t width;                  /* 128: video PixelWidth; VobSub canvas (CodecPrivate "size:"); 0 for
+                                             cover art (its bytes are not read at open) */
+    uint32_t height;                 /* 132 */
+    int32_t rotation;                /* 136: display matrix degrees, av_display_rotation_get sign (MKV
+                                             Projection / MP4 tkhd); 0 = none */
+    uint32_t flags;                  /* 140: BALE_DEMUX_TRACK_* */
+    const char* file_name;           /* 144: attachment FileName, UTF-8, NULL */
+    const char* mime_type;           /* 152: attachment MediaType, NULL */
+    uint64_t attachment_size;        /* 160: bytes, read on demand */
+    uint32_t reserved[8];            /* 168: zero */
+} BaleDemuxTrack;                    /* 200 */
+
+typedef struct BaleDemuxChapter {
+    uint32_t struct_size;  /*  0 */
+    uint32_t reserved0;    /*  4: zero */
+    int64_t start_ns;      /*  8 */
+    int64_t end_ns;        /* 16: NOPTS = until the next chapter */
+    uint64_t uid;          /* 24 */
+    const char* title;     /* 32: first ChapString, UTF-8, NULL */
+    uint32_t reserved[4];  /* 40: zero */
+} BaleDemuxChapter;        /* 56 */
+
+/* BaleDemuxPacket.flags: the AV_PKT_FLAG_* values. */
+#define BALE_DEMUX_PKT_KEY 1u      /* SimpleBlock keyframe bit, or a BlockGroup without ReferenceBlock */
+#define BALE_DEMUX_PKT_CORRUPT 2u
+#define BALE_DEMUX_PKT_DISCARD 4u  /* decode but do not output (MP4 priming before the edit list, later) */
+
+/* One AVPacket. data/buffer come from BaleDemuxAlloc and belong to the caller after the call; the side
+   pointers belong to the handle and are valid until the next read_packet, seek, reset or destroy. */
+typedef struct BaleDemuxPacket {
+    uint32_t struct_size;            /*   0 */
+    uint32_t track;                  /*   4: stream index */
+    int64_t pts;                     /*   8: track time base, NOPTS */
+    int64_t dts;                     /*  16: NOPTS for Matroska video */
+    int64_t duration;                /*  24: 0 = unknown */
+    int64_t pos;                     /*  32: byte offset of the Block payload (FFmpeg's pkt->pos), -1 */
+    uint8_t* data;                   /*  40: NULL when size is 0 */
+    void* buffer;                    /*  48: alloc token */
+    uint64_t size;                   /*  56 */
+    uint32_t flags;                  /*  64: BALE_DEMUX_PKT_* */
+    uint32_t skip_samples;           /*  68: AV_PKT_DATA_SKIP_SAMPLES start (first packet: CodecDelay) */
+    uint32_t discard_padding;        /*  72: AV_PKT_DATA_SKIP_SAMPLES end (DiscardPadding) */
+    uint32_t reserved0;              /*  76: zero */
+    const uint8_t* new_extradata;    /*  80: AV_PKT_DATA_NEW_EXTRADATA (MP4 stsd change, later), NULL */
+    uint64_t new_extradata_size;     /*  88 */
+    const uint8_t* block_additional; /*  96: Matroska BlockAdditional (first BlockMore), NULL */
+    uint64_t block_additional_size;  /* 104 */
+    uint64_t block_add_id;           /* 112: its BlockAddID (4 = ITU-T T.35, HDR10+ in WebM) */
+    uint32_t reserved[6];            /* 120: zero */
+} BaleDemuxPacket;                   /* 144 */
+
+/* Seek flags. */
+#define BALE_DEMUX_SEEK_ANY 1u /* the landing packet may be a non-keyframe (AVSEEK_FLAG_ANY) */
+
+/* Diagnostics: counters only, for the caller's fixed-string log lines. */
+typedef struct BaleDemuxStats {
+    uint32_t struct_size;   /*  0 */
+    uint32_t resyncs;       /*  4: E_DATA recoveries */
+    uint64_t read_calls;    /*  8 */
+    uint64_t read_bytes;    /* 16 */
+    uint64_t direct_bytes;  /* 24: payload bytes read straight into packet memory */
+    uint64_t seeks;         /* 32: non-contiguous read_at offsets */
+    uint64_t dropped;       /* 40: packets skipped (discarded tracks, pre-keyframe after seek) */
+    uint32_t reserved[4];   /* 48: zero */
+} BaleDemuxStats;           /* 64 */
+
+uint32_t bale_demux_abi_version(void); /* returns 1 */
+
+/* Sniffs the first bytes of a source (4096 recommended; any size works). total_size may be
+   BALE_DEMUX_UNKNOWN_SIZE. Returns one BALE_DEMUX_FORMAT_* bit or BALE_DEMUX_FORMAT_NONE. Pure. */
+uint32_t bale_demux_probe(const uint8_t* head, uint64_t size, uint64_t total_size);
+
+/* Opens a source: reads the headers (no packets, no attachments; Cues only with EAGER_INDEX).
+   formats: BALE_DEMUX_FORMAT_* bits to accept. config may be NULL (defaults). io and alloc are copied.
+   On success *handle is set; on any error nothing is left allocated and the caller rewinds and opens
+   libavformat instead. */
+int32_t bale_demux_open(const BaleDemuxIo* io, const BaleDemuxAlloc* alloc, const BaleDemuxConfig* config,
+                        uint32_t formats, void** handle);
+
+int32_t bale_demux_format(void* handle, BaleDemuxFormat* out);
+int32_t bale_demux_track(void* handle, uint32_t index, BaleDemuxTrack* out);
+int32_t bale_demux_chapter(void* handle, uint32_t index, BaleDemuxChapter* out);
+
+/* Video tracks: the container half of bale_codecpar, filled from the track header (PixelWidth/Height,
+   DisplayWidth/Height, DefaultDuration, Colour, MasteringMetadata, FieldOrder, FlagInterlaced,
+   BlockAdditionMapping dvcC/dvvC as dovi_record; the pointer is owned by the handle until destroy).
+   E_ARG for a non-video track (cover art included). */
+int32_t bale_demux_container_video(void* handle, uint32_t index, BaleContainerVideo* out);
+
+/* Video tracks: bale_codecpar_video run on the container fields, the extradata and the track's first
+   keyframe, which the demuxer reads at the first call (it stays queued for read_packet; no copy).
+   Read-ahead is bounded like the start-time probe (2000 packets or max_packet_bytes queued); without a
+   keyframe in that window first_frame is empty. Returns bale_codecpar's result codes; *out is written unless
+   E_ARG. */
+int32_t bale_demux_video_params(void* handle, uint32_t index, BaleVideoParams* out);
+
+/* AVStream.discard: 0 = deliver, 1 = drop (AVDISCARD_ALL). Dropped tracks' payloads are skipped without
+   allocation or reading: the next read_at simply starts at a higher offset (on a forward-only source the
+   callee skips the gap, see BALE_DEMUX_IO_SEEKABLE). Takes effect from the next block; packets already queued for the track are dropped.
+   E_ARG for an index out of range or discard > 1. */
+int32_t bale_demux_set_discard(void* handle, uint32_t index, uint32_t discard);
+
+/* Next packet in file order. OK (packet filled), EOF, or an error (see the codes). Laced frames come
+   one per call; the block's later frames are read when their turn comes. */
+int32_t bale_demux_read_packet(void* handle, BaleDemuxPacket* out);
+
+/* avformat_seek_file semantics in `track`'s time base: lands on the last keyframe of `track` at or
+   before ts (via Cues, else a one-time cluster scan), within [min_ts, max_ts] when possible, else the
+   nearest keyframe; av_seek_frame(BACKWARD) is (INT64_MIN, ts, ts). track = -1 uses the first
+   non-discarded video track, else the first non-discarded track (none: no keyframe wait). Queued frames,
+   partial laces and per-codec duration state are dropped. E_SEEK on a forward-only source (the app
+   remounts instead, as it does today). E_ARG for an attachment or cover-art track, a discarded track or
+   min_ts > max_ts. Never returns EOF. On any error (E_DATA/E_IO/E_LIMIT while loading the index) the
+   handle reads on exactly where it was, queued packets included. With BALE_DEMUX_SEEK_ANY the keyframe
+   drop rule is not applied. Discarding the track a seek waits on ends the wait. */
+int32_t bale_demux_seek(void* handle, int32_t track, int64_t min_ts, int64_t ts, int64_t max_ts,
+                        uint32_t flags);
+
+/* Attachment bytes [offset, offset + size) of track `index` (kind ATTACHMENT or ATTACHED_PIC).
+   Returns bytes copied or a negative error. Reads the source; call it from the demuxing thread.
+   On a forward-only source only bytes still in the header buffer can be read (an attachment just passed
+   at open); anything else is E_SEEK. */
+int64_t bale_demux_read_attachment(void* handle, uint32_t index, uint64_t offset, uint8_t* buf, uint64_t size);
+
+/* After E_IO or E_ABORTED: drops partial state and queued packets; the next read_packet resumes at the
+   next cluster after the last complete block (seekable sources) or fails with E_SEEK (forward-only). */
+void bale_demux_reset(void* handle);
+
+int32_t bale_demux_stats(void* handle, BaleDemuxStats* out);
+
+void bale_demux_destroy(void* handle);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* BALE_DEMUX_H */

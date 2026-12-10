@@ -297,6 +297,8 @@ namespace winrt::FFmpegInteropX::implementation
         AVIOContext* avIOCtx = nullptr;
         AVFormatContext* avFormatCtx = nullptr;
         winrt::com_ptr<IStream> fileStreamData = { nullptr };
+        // Bale: the app's seekable stream, kept for bale_demux shadow mode's second view (BaleDemux.h).
+        IRandomAccessStream baleDemuxSource = { nullptr };
         IInputStream inputStream = { nullptr };
         TextEncodingDetect::Encoding streamEncoding = TextEncodingDetect::None;
         bool streamEncodingChecked = false;
@@ -447,6 +449,13 @@ namespace winrt::FFmpegInteropX::implementation
         // at open each video stream is parsed again and compared with FFmpeg's values, mismatches logged;
         // FFmpeg's values stay in use. 0 = upstream (nothing called). 2 is reserved ("use ours").
         int baleCodecPar = 0;
+        // Bale: 1 = shadow mode for bale_gpu's container demuxer (bale_demux_* ABI 1, BaleDemux.h): after
+        // avformat_find_stream_info it is opened on a second view of a seekable stream, its format and
+        // track fields compared with FFmpeg's, mismatches logged, and closed. 0 = upstream (nothing called).
+        // 2 (use it) is accepted but not implemented yet and behaves as 0.
+        int baleDemux = 0;
+        // Bale: BALE_DEMUX_FORMAT_* bits bale_demux may handle (1 Matroska/WebM, 2 MP4, 4 fMP4 stream, 8 MPEG-TS).
+        int baleDemuxFormats = 1;
         int baleSwr = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.

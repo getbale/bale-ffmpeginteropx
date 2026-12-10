@@ -21,6 +21,7 @@
 #include "BaleAlac.h"
 #include "BaleMpa.h"
 #include "BaleCodecPar.h"
+#include "BaleDemux.h"
 #include "BaleStackTrace.h"
 #include "BalePcm.h"
 #include "BaleFlac.h"
@@ -166,6 +167,7 @@ namespace winrt::FFmpegInteropX::implementation
             //
             //
             hr = CreateStreamOverRandomAccessStream(reinterpret_cast<::IUnknown*>(winrt::get_abi(stream)), IID_PPV_ARGS(&fileStreamData));
+            baleDemuxSource = stream;
 
         }
 
@@ -589,6 +591,16 @@ namespace winrt::FFmpegInteropX::implementation
             {
                 hr = E_FAIL; // Error finding info
             }
+        }
+
+        // Bale: shadow comparison of bale_gpu's container demuxer; libavformat keeps demuxing.
+        if (SUCCEEDED(hr) && baleDemux == 1)
+        {
+            BaleDemux::Shadow(avFormatCtx, fileStreamData.get(), baleDemuxSource, baleDemuxFormats);
+        }
+        else if (SUCCEEDED(hr) && baleDemux == 2)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: bale_demux=2 not implemented yet, using libavformat\n");
         }
 
         if (SUCCEEDED(hr))
@@ -3027,6 +3039,8 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_sub_dvd_decoder") { target = &baleSubDvdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvb_decoder") { target = &baleSubDvbDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_codecpar") { target = &baleCodecPar; minimum = 0; maximum = 1; }
+        else if (key == "bale_demux") { target = &baleDemux; minimum = 0; maximum = 2; }
+        else if (key == "bale_demux_formats") { target = &baleDemuxFormats; minimum = 1; maximum = 15; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.

@@ -31,6 +31,8 @@ Modifications by the Bale project, starting from upstream commit
              Source/bale_sub_dvb.h (copied from Bale)
              Source/bale_codecpar.h (copied from Bale)
              Source/BaleCodecPar.h
+             Source/bale_demux.h (copied from Bale)
+             Source/BaleDemux.h
              Source/BaleMpa.h
              Source/bale_mpa.h (copied from Bale)
              Source/BalePcm.h

@@ -1,0 +1,451 @@
+#pragma once
+#include "pch.h"
+#include <algorithm>
+#include <chrono>
+#include <climits>
+#include <cstdint>
+#include <cstring>
+
+extern "C"
+{
+#include <libavutil/crc.h>
+}
+
+// Bale's container demuxer ABI 1 (bale_demux_*), see bale_demux.h. Keep it after pch.h.
+#include "bale_demux.h"
+static_assert(sizeof(BaleDemuxIo) == BALE_DEMUX_IO_SIZE_1, "BaleDemuxIo must match ABI 1");
+static_assert(sizeof(BaleDemuxConfig) == BALE_DEMUX_CONFIG_SIZE_1, "BaleDemuxConfig must match ABI 1");
+static_assert(sizeof(BaleDemuxFormat) == BALE_DEMUX_FORMAT_SIZE_1, "BaleDemuxFormat must match ABI 1");
+static_assert(sizeof(BaleDemuxTrack) == BALE_DEMUX_TRACK_SIZE_1, "BaleDemuxTrack must match ABI 1");
+static_assert(sizeof(BaleDemuxChapter) == BALE_DEMUX_CHAPTER_SIZE_1, "BaleDemuxChapter must match ABI 1");
+static_assert(sizeof(BaleDemuxPacket) == BALE_DEMUX_PACKET_SIZE_1, "BaleDemuxPacket must match ABI 1");
+static_assert(sizeof(BaleDemuxStats) == BALE_DEMUX_STATS_SIZE_1, "BaleDemuxStats must match ABI 1");
+static_assert(offsetof(BaleDemuxTrack, extradata) == 64, "BaleDemuxTrack layout");
+static_assert(offsetof(BaleDemuxTrack, attachment_size) == 160, "BaleDemuxTrack layout");
+
+// Shadow mode for bale_demux (MediaSourceConfig.FFmpegOptions bale_demux=1): libavformat demuxes as
+// always; right after avformat_find_stream_info, bale_gpu's demuxer is opened on a second view of the
+// same seekable stream, its format and track fields are compared with FFmpeg's, and it is closed.
+// Nothing FFmpeg uses is touched: the second view has its own read position.
+//
+// Second view: IStream::Clone of the stream FFmpeg reads (an independent seek pointer); when the
+// wrapper does not implement Clone, IRandomAccessStream::CloneStream of the app's stream, wrapped the
+// same way. Forward-only (IInputStream) and URI sources are skipped. Only sources whose first 4096
+// bytes bale_demux_probe recognises as a format in bale_demux_formats are opened.
+//
+// Cost: one open per source open. bale_demux reads the headers (one read_chunk, 64 KiB by default) and,
+// for the start-time probe of bale_demux_format, up to 8 packets per audio/video track (at most 2000
+// packets or max_packet_bytes queued). Those packets are allocated through av_buffer_alloc and freed
+// by bale_demux_destroy; nothing is decoded. On a network source the reads are extra range requests.
+//
+// Log (av_log INFO, numbers only):
+//   Bale demux: mismatch stream=%d field=%d ours=%lld ffmpeg=%lld    (stream -1 = format level)
+//   Bale demux: mismatch chapter=%d field=%d ours=%lld ffmpeg=%lld
+//   Bale demux: stream=%d codec %u not mapped
+//   Bale demux: stream=%d expected: MPEG-2 extradata from CodecPrivate
+//   Bale demux: open failed (%d)
+//   Bale demux: result=%d streams=%d compared=%d mismatches=%d expected=%d open_ms=%lld read_bytes=%llu
+//
+// Field ids:
+//    1 stream count (nb_streams)    2 start_time (us)    3 duration (us)    4 chapter count
+//    5 chapter start (ns)           6 chapter end (ns; ours NOPTS = until the next one, counted expected)
+//   10 kind (codec_type)           11 codec (codec_id)    12 time base num    13 time base den
+//   14 extradata size              15 extradata CRC-32    16 start_time      17 duration (stream time base)
+//   18 disposition (the bits bale_demux_track states)     19 language (3 bytes packed, 0 = none/und)
+struct BaleDemuxExports
+{
+    decltype(&bale_demux_abi_version) abiVersion = nullptr;
+    decltype(&bale_demux_probe) probe = nullptr;
+    decltype(&bale_demux_open) open = nullptr;
+    decltype(&bale_demux_format) format = nullptr;
+    decltype(&bale_demux_track) track = nullptr;
+    decltype(&bale_demux_chapter) chapter = nullptr;
+    decltype(&bale_demux_container_video) containerVideo = nullptr;
+    decltype(&bale_demux_video_params) videoParams = nullptr;
+    decltype(&bale_demux_set_discard) setDiscard = nullptr;
+    decltype(&bale_demux_read_packet) readPacket = nullptr;
+    decltype(&bale_demux_seek) seek = nullptr;
+    decltype(&bale_demux_read_attachment) readAttachment = nullptr;
+    decltype(&bale_demux_reset) reset = nullptr;
+    decltype(&bale_demux_stats) stats = nullptr;
+    decltype(&bale_demux_destroy) destroy = nullptr;
+    // Fixed reason string when unavailable (for the log line); nullptr when usable.
+    const char* unavailableReason = "bale_gpu not loaded";
+
+    bool Available() const { return unavailableReason == nullptr; }
+
+    static const BaleDemuxExports& Get()
+    {
+        // One load attempt per process; a usable module stays loaded for every handle's lifetime.
+        static const BaleDemuxExports exports = []
+        {
+            BaleDemuxExports api;
+            auto module = LoadPackagedLibrary(L"bale_gpu.dll", 0);
+            if (!module) return api;
+            api.abiVersion = reinterpret_cast<decltype(api.abiVersion)>(GetProcAddress(module, "bale_demux_abi_version"));
+            api.probe = reinterpret_cast<decltype(api.probe)>(GetProcAddress(module, "bale_demux_probe"));
+            api.open = reinterpret_cast<decltype(api.open)>(GetProcAddress(module, "bale_demux_open"));
+            api.format = reinterpret_cast<decltype(api.format)>(GetProcAddress(module, "bale_demux_format"));
+            api.track = reinterpret_cast<decltype(api.track)>(GetProcAddress(module, "bale_demux_track"));
+            api.chapter = reinterpret_cast<decltype(api.chapter)>(GetProcAddress(module, "bale_demux_chapter"));
+            api.containerVideo = reinterpret_cast<decltype(api.containerVideo)>(GetProcAddress(module, "bale_demux_container_video"));
+            api.videoParams = reinterpret_cast<decltype(api.videoParams)>(GetProcAddress(module, "bale_demux_video_params"));
+            api.setDiscard = reinterpret_cast<decltype(api.setDiscard)>(GetProcAddress(module, "bale_demux_set_discard"));
+            api.readPacket = reinterpret_cast<decltype(api.readPacket)>(GetProcAddress(module, "bale_demux_read_packet"));
+            api.seek = reinterpret_cast<decltype(api.seek)>(GetProcAddress(module, "bale_demux_seek"));
+            api.readAttachment = reinterpret_cast<decltype(api.readAttachment)>(GetProcAddress(module, "bale_demux_read_attachment"));
+            api.reset = reinterpret_cast<decltype(api.reset)>(GetProcAddress(module, "bale_demux_reset"));
+            api.stats = reinterpret_cast<decltype(api.stats)>(GetProcAddress(module, "bale_demux_stats"));
+            api.destroy = reinterpret_cast<decltype(api.destroy)>(GetProcAddress(module, "bale_demux_destroy"));
+            const char* reason = nullptr;
+            if (!api.abiVersion || !api.probe || !api.open || !api.format || !api.track || !api.chapter ||
+                !api.containerVideo || !api.videoParams || !api.setDiscard || !api.readPacket || !api.seek ||
+                !api.readAttachment || !api.reset || !api.stats || !api.destroy)
+            {
+                reason = "exports missing";
+            }
+            else if (api.abiVersion() != 1)
+            {
+                reason = "ABI version not 1";
+            }
+            if (reason)
+            {
+                FreeLibrary(module);
+                BaleDemuxExports none;
+                none.unavailableReason = reason;
+                return none;
+            }
+            api.unavailableReason = nullptr;
+            return api;
+        }();
+        return exports;
+    }
+};
+
+class BaleDemux
+{
+public:
+    // AVCodecID for a BaleDemuxTrack.codec value; AV_CODEC_ID_NONE when not mapped.
+    static AVCodecID CodecIdFor(uint32_t codec)
+    {
+        switch (codec)
+        {
+        case BALE_CODEC_H264: return AV_CODEC_ID_H264;
+        case BALE_CODEC_HEVC: return AV_CODEC_ID_HEVC;
+        case BALE_CODEC_AV1: return AV_CODEC_ID_AV1;
+        case BALE_CODEC_VP9: return AV_CODEC_ID_VP9;
+        case BALE_CODEC_VP8: return AV_CODEC_ID_VP8;
+        case BALE_CODEC_MPEG2: return AV_CODEC_ID_MPEG2VIDEO;
+        case BALE_CODEC_VC1: return AV_CODEC_ID_VC1;
+        case BALE_CODEC_WMV3: return AV_CODEC_ID_WMV3;
+        case BALE_CODEC_MPEG4: return AV_CODEC_ID_MPEG4;
+        case BALE_DEMUX_CODEC_AAC: return AV_CODEC_ID_AAC;
+        case BALE_DEMUX_CODEC_AC3: return AV_CODEC_ID_AC3;
+        case BALE_DEMUX_CODEC_EAC3: return AV_CODEC_ID_EAC3;
+        case BALE_DEMUX_CODEC_DTS: return AV_CODEC_ID_DTS;
+        case BALE_DEMUX_CODEC_TRUEHD: return AV_CODEC_ID_TRUEHD;
+        case BALE_DEMUX_CODEC_MP3: return AV_CODEC_ID_MP3;
+        case BALE_DEMUX_CODEC_MP2: return AV_CODEC_ID_MP2;
+        case BALE_DEMUX_CODEC_MP1: return AV_CODEC_ID_MP1;
+        case BALE_DEMUX_CODEC_OPUS: return AV_CODEC_ID_OPUS;
+        case BALE_DEMUX_CODEC_VORBIS: return AV_CODEC_ID_VORBIS;
+        case BALE_DEMUX_CODEC_FLAC: return AV_CODEC_ID_FLAC;
+        case BALE_DEMUX_CODEC_ALAC: return AV_CODEC_ID_ALAC;
+        case BALE_DEMUX_CODEC_PCM_S16LE: return AV_CODEC_ID_PCM_S16LE;
+        case BALE_DEMUX_CODEC_PCM_S16BE: return AV_CODEC_ID_PCM_S16BE;
+        case BALE_DEMUX_CODEC_PCM_S24LE: return AV_CODEC_ID_PCM_S24LE;
+        case BALE_DEMUX_CODEC_PCM_S24BE: return AV_CODEC_ID_PCM_S24BE;
+        case BALE_DEMUX_CODEC_PCM_S32LE: return AV_CODEC_ID_PCM_S32LE;
+        case BALE_DEMUX_CODEC_PCM_S32BE: return AV_CODEC_ID_PCM_S32BE;
+        case BALE_DEMUX_CODEC_PCM_F32LE: return AV_CODEC_ID_PCM_F32LE;
+        case BALE_DEMUX_CODEC_PCM_F64LE: return AV_CODEC_ID_PCM_F64LE;
+        case BALE_DEMUX_CODEC_PCM_U8: return AV_CODEC_ID_PCM_U8;
+        case BALE_DEMUX_CODEC_SUBRIP: return AV_CODEC_ID_SUBRIP;
+        case BALE_DEMUX_CODEC_ASS: return AV_CODEC_ID_ASS;
+        case BALE_DEMUX_CODEC_WEBVTT: return AV_CODEC_ID_WEBVTT;
+        case BALE_DEMUX_CODEC_DVD_SUBTITLE: return AV_CODEC_ID_DVD_SUBTITLE;
+        case BALE_DEMUX_CODEC_DVB_SUBTITLE: return AV_CODEC_ID_DVB_SUBTITLE;
+        case BALE_DEMUX_CODEC_HDMV_PGS: return AV_CODEC_ID_HDMV_PGS_SUBTITLE;
+        case BALE_DEMUX_CODEC_MOV_TEXT: return AV_CODEC_ID_MOV_TEXT;
+        case BALE_DEMUX_CODEC_MJPEG: return AV_CODEC_ID_MJPEG;
+        case BALE_DEMUX_CODEC_PNG: return AV_CODEC_ID_PNG;
+        default: return AV_CODEC_ID_NONE;
+        }
+    }
+
+    // Opens bale_demux on a second view of `primary` (the IStream FFmpeg reads), compares and closes it.
+    // `source` is the app's stream, used only when primary cannot be cloned. Never throws; changes nothing
+    // FFmpeg uses.
+    static void Shadow(const AVFormatContext* formatCtx, IStream* primary,
+        winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats) noexcept
+    {
+        try
+        {
+            ShadowImpl(formatCtx, primary, source, formats);
+        }
+        catch (...)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: shadow aborted by an exception\n");
+        }
+    }
+
+private:
+    // Owns the second view and the bale_demux handle.
+    struct Session
+    {
+        winrt::com_ptr<IStream> view;
+        void* handle = nullptr;
+
+        ~Session()
+        {
+            if (handle) BaleDemuxExports::Get().destroy(handle);
+        }
+    };
+
+    static int64_t ReadAt(void* opaque, uint64_t offset, uint8_t* buf, uint64_t size)
+    {
+        auto view = static_cast<IStream*>(opaque);
+        if (offset > static_cast<uint64_t>(LLONG_MAX)) return 0;
+        LARGE_INTEGER position{};
+        position.QuadPart = static_cast<LONGLONG>(offset);
+        if (FAILED(view->Seek(position, STREAM_SEEK_SET, nullptr))) return -1;
+        uint64_t total = 0;
+        while (total < size)
+        {
+            ULONG request = static_cast<ULONG>((std::min)(size - total, static_cast<uint64_t>(1u << 30)));
+            ULONG read = 0;
+            HRESULT hr = view->Read(buf + total, request, &read);
+            if (FAILED(hr)) return total > 0 ? static_cast<int64_t>(total) : -1;
+            total += read;
+            if (read == 0) break; // end of the source (S_FALSE)
+        }
+        return static_cast<int64_t>(total);
+    }
+
+    static uint8_t* Alloc(void*, uint64_t size, void** token)
+    {
+        if (size > static_cast<uint64_t>(INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE)) return nullptr;
+        AVBufferRef* buffer = av_buffer_alloc(static_cast<size_t>(size) + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!buffer) return nullptr;
+        *token = buffer;
+        return buffer->data;
+    }
+
+    static void Release(void*, void* token)
+    {
+        AVBufferRef* buffer = static_cast<AVBufferRef*>(token);
+        av_buffer_unref(&buffer);
+    }
+
+    static winrt::com_ptr<IStream> SecondView(IStream* primary, winrt::Windows::Storage::Streams::IRandomAccessStream const& source)
+    {
+        winrt::com_ptr<IStream> view;
+        if (primary && SUCCEEDED(primary->Clone(view.put())) && view) return view;
+        view = nullptr;
+        if (!source) return view;
+        auto clone = source.CloneStream();
+        if (!clone) return view;
+        if (FAILED(CreateStreamOverRandomAccessStream(reinterpret_cast<::IUnknown*>(winrt::get_abi(clone)), IID_PPV_ARGS(view.put()))))
+        {
+            view = nullptr;
+        }
+        return view;
+    }
+
+    struct Comparison
+    {
+        int compared = 0;
+        int mismatches = 0;
+        int expected = 0;
+
+        void Check(int stream, int field, long long ours, long long ffmpeg, bool expectedDifference = false)
+        {
+            compared++;
+            if (ours == ffmpeg) return;
+            if (expectedDifference)
+            {
+                expected++;
+                return;
+            }
+            mismatches++;
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: mismatch stream=%d field=%d ours=%lld ffmpeg=%lld\n", stream, field, ours, ffmpeg);
+        }
+
+        void CheckChapter(int chapter, int field, long long ours, long long ffmpeg, bool expectedDifference = false)
+        {
+            compared++;
+            if (ours == ffmpeg) return;
+            if (expectedDifference)
+            {
+                expected++;
+                return;
+            }
+            mismatches++;
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: mismatch chapter=%d field=%d ours=%lld ffmpeg=%lld\n", chapter, field, ours, ffmpeg);
+        }
+    };
+
+    static void ShadowImpl(const AVFormatContext* formatCtx, IStream* primary,
+        winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats)
+    {
+        auto& api = BaleDemuxExports::Get();
+        if (!api.Available())
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: unavailable (%s)\n", api.unavailableReason);
+            return;
+        }
+        if (!primary)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: not seekable\n");
+            return;
+        }
+        Session session;
+        session.view = SecondView(primary, source);
+        if (!session.view)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: no second view\n");
+            return;
+        }
+
+        STATSTG status{};
+        uint64_t totalSize = BALE_DEMUX_UNKNOWN_SIZE;
+        if (SUCCEEDED(session.view->Stat(&status, STATFLAG_NONAME))) totalSize = status.cbSize.QuadPart;
+
+        uint8_t head[4096];
+        int64_t headSize = ReadAt(session.view.get(), 0, head, sizeof(head));
+        if (headSize <= 0)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: open failed (%d)\n", BALE_DEMUX_E_IO);
+            return;
+        }
+        uint32_t probed = api.probe(head, static_cast<uint64_t>(headSize), totalSize);
+        if (probed == BALE_DEMUX_FORMAT_NONE || (probed & static_cast<uint32_t>(formats)) == 0)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: not probed as a supported format (%u)\n", probed);
+            return;
+        }
+
+        BaleDemuxIo io{};
+        io.struct_size = sizeof(BaleDemuxIo);
+        io.flags = BALE_DEMUX_IO_SEEKABLE;
+        io.size = totalSize;
+        io.opaque = session.view.get();
+        io.read_at = ReadAt;
+        io.aborted = nullptr;
+        BaleDemuxAlloc alloc{};
+        alloc.alloc = Alloc;
+        alloc.release = Release;
+
+        auto start = std::chrono::steady_clock::now();
+        int32_t result = api.open(&io, &alloc, nullptr, probed & static_cast<uint32_t>(formats), &session.handle);
+        long long openMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        if (result < 0 || !session.handle)
+        {
+            session.handle = nullptr;
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: open failed (%d)\n", result);
+            return;
+        }
+
+        Comparison c;
+        BaleDemuxFormat format{};
+        format.struct_size = sizeof(BaleDemuxFormat);
+        result = api.format(session.handle, &format);
+        int streams = 0;
+        if (result >= 0)
+        {
+            streams = static_cast<int>(format.nb_tracks);
+            CompareFormat(api, session.handle, formatCtx, format, c);
+            unsigned count = (std::min)(format.nb_tracks, formatCtx->nb_streams);
+            for (unsigned i = 0; i < count && result >= 0; i++)
+            {
+                BaleDemuxTrack track{};
+                track.struct_size = sizeof(BaleDemuxTrack);
+                result = api.track(session.handle, i, &track);
+                if (result >= 0) CompareTrack(static_cast<int>(i), track, formatCtx->streams[i], c);
+            }
+        }
+
+        BaleDemuxStats stats{};
+        stats.struct_size = sizeof(BaleDemuxStats);
+        if (api.stats(session.handle, &stats) < 0) stats.read_bytes = 0;
+        av_log(nullptr, AV_LOG_INFO, "Bale demux: result=%d streams=%d compared=%d mismatches=%d expected=%d open_ms=%lld read_bytes=%llu\n",
+            result, streams, c.compared, c.mismatches, c.expected, openMs, static_cast<unsigned long long>(stats.read_bytes));
+    }
+
+    static void CompareFormat(const BaleDemuxExports& api, void* handle, const AVFormatContext* formatCtx, const BaleDemuxFormat& format, Comparison& c)
+    {
+        c.Check(-1, 1, format.nb_tracks, formatCtx->nb_streams);
+        c.Check(-1, 2, format.start_time, formatCtx->start_time);
+        c.Check(-1, 3, format.duration, formatCtx->duration);
+        c.Check(-1, 4, format.nb_chapters, formatCtx->nb_chapters);
+        unsigned count = (std::min)(format.nb_chapters, formatCtx->nb_chapters);
+        const AVRational ns = { 1, 1000000000 };
+        for (unsigned i = 0; i < count; i++)
+        {
+            BaleDemuxChapter chapter{};
+            chapter.struct_size = sizeof(BaleDemuxChapter);
+            if (api.chapter(handle, i, &chapter) < 0) break;
+            const AVChapter* theirs = formatCtx->chapters[i];
+            long long start = theirs->start == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(theirs->start, theirs->time_base, ns);
+            long long end = theirs->end == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(theirs->end, theirs->time_base, ns);
+            c.CheckChapter(static_cast<int>(i), 5, chapter.start_ns, start);
+            // FFmpeg fills an open end from the next chapter or the duration; ours leaves it NOPTS.
+            c.CheckChapter(static_cast<int>(i), 6, chapter.end_ns, end, chapter.end_ns == BALE_DEMUX_NOPTS);
+        }
+    }
+
+    static long long Crc(const uint8_t* data, uint64_t size)
+    {
+        if (!data || size == 0) return 0;
+        return av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), UINT32_MAX, data, static_cast<size_t>(size)) ^ UINT32_MAX;
+    }
+
+    static long long Language(const char* text)
+    {
+        if (!text || !text[0] || strcmp(text, "und") == 0) return 0;
+        long long packed = 0;
+        for (int i = 0; i < 3 && text[i]; i++) packed = (packed << 8) | static_cast<uint8_t>(text[i]);
+        return packed;
+    }
+
+    static void CompareTrack(int index, const BaleDemuxTrack& track, const AVStream* stream, Comparison& c)
+    {
+        const AVCodecParameters* par = stream->codecpar;
+        long long kind = track.kind == BALE_DEMUX_KIND_ATTACHMENT ? AVMEDIA_TYPE_ATTACHMENT : static_cast<long long>(track.kind);
+        c.Check(index, 10, kind, par->codec_type);
+
+        // Attachments (fonts and other files) are matched by kind; FFmpeg names them by MIME type.
+        if (track.codec != BALE_DEMUX_CODEC_ATTACHMENT)
+        {
+            AVCodecID codecId = CodecIdFor(track.codec);
+            if (codecId == AV_CODEC_ID_NONE)
+                av_log(nullptr, AV_LOG_INFO, "Bale demux: stream=%d codec %u not mapped\n", index, track.codec);
+            else
+                c.Check(index, 11, codecId, par->codec_id);
+        }
+
+        c.Check(index, 12, track.time_base_num, stream->time_base.num);
+        c.Check(index, 13, track.time_base_den, stream->time_base.den);
+
+        uint64_t theirSize = par->extradata_size > 0 ? static_cast<uint64_t>(par->extradata_size) : 0;
+        if (par->codec_id == AV_CODEC_ID_MPEG2VIDEO && theirSize == 0 && track.extradata_size > 0)
+        {
+            // MPEG-2 in Matroska: ours passes CodecPrivate on, FFmpeg's demuxer drops it.
+            c.expected++;
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: stream=%d expected: MPEG-2 extradata from CodecPrivate\n", index);
+        }
+        else
+        {
+            c.Check(index, 14, static_cast<long long>(track.extradata_size), static_cast<long long>(theirSize));
+            c.Check(index, 15, Crc(track.extradata, track.extradata_size), Crc(par->extradata, theirSize));
+        }
+
+        c.Check(index, 16, track.start_time, stream->start_time);
+        c.Check(index, 17, track.duration, stream->duration);
+        const uint32_t covered = AV_DISPOSITION_DEFAULT | AV_DISPOSITION_ORIGINAL | AV_DISPOSITION_COMMENT |
+            AV_DISPOSITION_FORCED | AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_VISUAL_IMPAIRED | AV_DISPOSITION_ATTACHED_PIC;
+        c.Check(index, 18, track.disposition & covered, static_cast<uint32_t>(stream->disposition) & covered);
+        const AVDictionaryEntry* language = av_dict_get(stream->metadata, "language", nullptr, 0);
+        c.Check(index, 19, Language(track.language), Language(language ? language->value : nullptr));
+    }
+};

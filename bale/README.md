@@ -1253,6 +1253,67 @@ Linux A/B against swresample's defaults: same rate bit-exact in 94 cases (format
 around; with a rate change a flatter passband and far lower aliasing (a 25 kHz tone: -162 dB against
 -20 dB). CPU about 1-2x swresample, under 1% of a laptop core. Console (bale.111): 44.1 kHz stereo to 48 kHz 7.1 and TrueHD/DTS/FLAC feed switches without stalls; 0.056 vs 0.045 cores with swresample (one reading each); lip sync by ear and 96 kHz sources pending.
 
+## Rust demuxer option (bale_demux)
+
+`bale_demux` (decimal, 0..2, unset/0 = libavformat only, as upstream) selects Bale's Rust container
+demuxer, `bale_demux_*` ABI 1 in `bale_gpu.dll` (contract in `Source/bale_demux.h`, copied from Bale;
+loader and comparison in `Source/BaleDemux.h`). ABI 1 handles Matroska/WebM.
+
+- `1` = shadow: libavformat demuxes as always. Right after `avformat_find_stream_info` the wrapper opens
+  bale_demux on a second view of the same stream, compares the format and track fields, logs, and closes
+  it. Playback is unchanged; every failure is logged and ignored.
+- `2` = use bale_demux instead of libavformat: not implemented yet. The value is accepted, behaves as 0
+  and logs `Bale demux: bale_demux=2 not implemented yet, using libavformat`.
+
+`bale_demux_formats` (decimal bit mask, 1..15, default 1) lists the `BALE_DEMUX_FORMAT_*` bits to try:
+1 Matroska/WebM; later 2 MP4, 4 fragmented MP4 over a forward-only stream, 8 MPEG-TS.
+
+Second view: `IStream::Clone` of the stream FFmpeg reads (its own seek pointer, so FFmpeg's position is
+never touched); when that fails, `IRandomAccessStream::CloneStream` of the app's stream wrapped with
+`CreateStreamOverRandomAccessStream`. Forward-only (`IInputStream`) and URI sources log
+`Bale demux: skipped: not seekable`. The first 4096 bytes go to `bale_demux_probe`; a result outside
+`bale_demux_formats` logs `Bale demux: not probed as a supported format (N)` and stops.
+
+Cost (console limits: 3328 MiB per app, network reads at open): once per open, default config
+(64 KiB header buffer). `bale_demux_format`'s start-time probe queues up to 8 packets per audio/video
+track (at most 2000 packets or 32 MiB); they are allocated with `av_buffer_alloc` and freed by
+`bale_demux_destroy` without being decoded. The second view's reads are extra range requests on a
+network source. Opt-in diagnostics only.
+
+Log lines (av_log INFO, numbers only):
+
+    Bale demux: mismatch stream=%d field=%d ours=%lld ffmpeg=%lld    (stream -1 = format level)
+    Bale demux: mismatch chapter=%d field=%d ours=%lld ffmpeg=%lld
+    Bale demux: stream=%d codec %u not mapped
+    Bale demux: stream=%d expected: MPEG-2 extradata from CodecPrivate
+    Bale demux: open failed (%d)                  (a BALE_DEMUX_E_* code; not fatal)
+    Bale demux: unavailable (reason)              (bale_gpu not loaded / exports missing / ABI version not 1)
+    Bale demux: result=%d streams=%d compared=%d mismatches=%d expected=%d open_ms=%lld read_bytes=%llu
+
+Field ids:
+
+| id | field | FFmpeg value |
+|---|---|---|
+| 1 | stream count | `nb_streams` |
+| 2 | start time (us) | `AVFormatContext.start_time` |
+| 3 | duration (us) | `AVFormatContext.duration` |
+| 4 | chapter count | `nb_chapters` |
+| 5 | chapter start (ns) | `AVChapter.start` rescaled |
+| 6 | chapter end (ns) | `AVChapter.end` rescaled; ours NOPTS (open end) counts as expected |
+| 10 | kind | `codecpar.codec_type` (attachment = `AVMEDIA_TYPE_ATTACHMENT`) |
+| 11 | codec | `codecpar.codec_id` (attachments not compared) |
+| 12, 13 | time base num, den | `AVStream.time_base` |
+| 14 | extradata size | `codecpar.extradata_size` |
+| 15 | extradata CRC-32 (IEEE, 0 = none) | `codecpar.extradata` |
+| 16 | start_time (stream time base) | `AVStream.start_time` |
+| 17 | duration (stream time base) | `AVStream.duration` |
+| 18 | disposition, bits default/original/comment/forced/hearing/visual/attached_pic | `AVStream.disposition` |
+| 19 | language, 3 bytes packed, 0 = none or `und` | `metadata["language"]` |
+
+Expected difference (counted in `expected=`, not a mismatch): an MPEG-2 video track where bale_demux
+passes CodecPrivate as extradata and FFmpeg has none (fields 14/15 skipped, one `expected` line).
+`codec` 0 (not in ABI 1's lists) or an unmapped value logs `not mapped` instead of a comparison.
+
 ## DVD subtitle decoder in bale_gpu
 
 `bale_sub_dvd_decoder=1` (0..1, unset/0 = FFmpeg's `dvdsub` decoder, as upstream) decodes DVD
