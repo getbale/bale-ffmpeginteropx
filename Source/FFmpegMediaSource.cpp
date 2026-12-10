@@ -19,6 +19,7 @@
 #include "BaleToneMap.h"
 #include "BaleTrueHd.h"
 #include "BaleAlac.h"
+#include "BaleMpa.h"
 #include "BaleFlac.h"
 #include "BaleOpus.h"
 #include "BaleVorbis.h"
@@ -2536,6 +2537,27 @@ namespace winrt::FFmpegInteropX::implementation
                         !alac.Available() ? alac.unavailableReason : (!hasConfig ? "extradata" : "create failed"));
                 }
             }
+            if (baleMp2Decoder > 0 && BaleMpaExports::LayersFor(avAudioCodecCtx->codec_id) != 0)
+            {
+                // Bale: decode MPEG audio Layer I/II in bale_gpu (bale_mpa_* ABI 1); FFmpeg decodes when it can't.
+                auto& mpa = BaleMpaExports::Get();
+                int channels = avAudioCodecCtx->ch_layout.nb_channels;
+                int rate = avAudioCodecCtx->sample_rate;
+                uint32_t layers = BaleMpaExports::LayersFor(avAudioCodecCtx->codec_id);
+                void* handle = mpa.Available() && channels > 0 && rate > 0
+                    ? mpa.create(static_cast<uint32_t>(channels), static_cast<uint32_t>(rate), layers) : nullptr;
+                if (handle)
+                {
+                    uncompressed = new BaleMpaAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, mpa, handle);
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: MPEG audio Layer %d stream %d decoded by bale_gpu (%d ch %d Hz)\n",
+                        layers == BALE_MPA_LAYER_1 ? 1 : 2, index, channels, rate);
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: MPEG audio stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index,
+                        mpa.Available() ? "create failed" : mpa.unavailableReason);
+                }
+            }
             if (!uncompressed)
             {
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
@@ -2972,6 +2994,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_opus_decoder") { target = &baleOpusDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_vorbis_decoder") { target = &baleVorbisDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_alac_decoder") { target = &baleAlacDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_mp2_decoder") { target = &baleMp2Decoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvd_decoder") { target = &baleSubDvdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }

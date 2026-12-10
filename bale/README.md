@@ -1151,6 +1151,34 @@ source PCM on 54 files (16/20/24/32-bit, mono to 7.1, 44.1-192 kHz, MP4 and Matr
 decoder is; 0 panics over 260k corrupted packets; about 2.7x FFmpeg's decode time, about 1% of a core
 for 60 s of 5.1. Console untested.
 
+## MPEG audio Layer I/II decoder in bale_gpu
+
+`bale_mp2_decoder=1` (0..1, unset/0 = FFmpeg's `mp2`/`mp1` decoders, as upstream) decodes MPEG-1/2
+audio Layer II (`AV_CODEC_ID_MP2`) and Layer I (`AV_CODEC_ID_MP1`) streams with `bale_mpa_*` ABI 1 in
+Bale's `bale_gpu.dll` (the Rust `nanomp3-core` crate; contract in `Source/bale_mpa.h`). The handle is
+created from the codec context's channel count (1 or 2), sample rate (16000-48000 Hz, no MPEG-2.5) and
+the layer from the codec id; a value create rejects keeps FFmpeg. `BaleMpaAudioSampleProvider`
+(`Source/BaleMpa.h`) hands `bale_mpa_decode` exactly one frame at a time: each packet is split with
+the frame header (Layer I/II length from bitrate index, rate and padding bit), so a packet with
+several frames decodes them in turn, bytes before a valid header and trailing bytes are skipped, and
+a frame cut short by the packet's end goes to the decoder as it is (it reports `E_DATA`). Free-format
+frames (bitrate index 0) are not supported: the rest of that packet is dropped with a warning (first
+5). The block is copied once into an `AVFrame` in the codec context's sample format (FLTP from
+`mp2float`, S16/S16P from the fixed-point decoders, FLT as is), mono or stereo as FFmpeg reports it.
+The first frame of a packet takes its pts, later ones follow on the sample clock (Layer I/II has no
+decoder delay). `E_DATA` is logged (first 5) and the frame dropped. `E_FORMAT` (a frame whose rate,
+channel count or layer differs from create) is logged (first 5) and the frame dropped: the output
+format stays as opened instead of changing the media type mid-stream, which matches how the other
+bale_gpu providers fail closed on a format they did not open with. Flush resets the filterbank and
+drops a partly consumed packet.
+
+Logs `Bale audio: MPEG audio Layer L stream N decoded by bale_gpu (C ch R Hz)`, or `Bale audio: MPEG
+audio stream N: bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1,
+`create failed`) and FFmpeg decodes as before. Linux A/B (nanomp3-core 0.2.0): identical sample counts
+to FFmpeg's `mp2float` on 68 Layer II files (mono, stereo, joint stereo, dual channel; 16-48 kHz; raw,
+Matroska, MP4, MPEG-TS), 118-124 dB SNR. Frame splitter checked under ASan/UBSan against FFmpeg's
+packets on the same 68 files. Layer I was not A/B-tested. Console untested.
+
 ## Audio conversion in bale_gpu
 
 `bale_swr=1` (0..1, unset/0 = libswresample, as upstream) converts decoded audio with `bale_swr_*` ABI 1
