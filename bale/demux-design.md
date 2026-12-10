@@ -1,0 +1,112 @@
+# `bale_demux=2`: playing from Bale's Rust demuxer (design)
+
+Status: design, not implemented (`bale_demux=2` logs that and uses libavformat). The shadow modes it builds
+on are in [README.md](README.md), "Rust demuxer option (bale_demux)". MKV packets and seeks match FFmpeg's
+in the shadow run of Bale 5c2ecc92 (17 MKV files, 0 mismatches).
+
+## Scope
+
+- **Matroska/WebM only** (`bale_demux_formats=1`). MPEG-TS stays on libavformat until MKV has shipped.
+- Only the seekable `IRandomAccessStream` path. URI and forward-only sources, the frame grabber and external
+  subtitle files stay on libavformat.
+- libavcodec still decodes. Only libavformat's open, read and seek are replaced.
+- No change in the WinRT API, and unset (or 0) stays upstream behaviour.
+
+## Shape
+
+`AVFormatContext` and `AVStream` stay the wrapper's data model: every sample provider takes them, and
+rewriting those would touch most upstream files. Two new headers:
+
+- **`BaleDemuxContext.h`** builds an `AVFormatContext` from an open bale_demux handle. `bale_demux=1` builds the
+  same context next to libavformat's and compares the two, so the code that will play is what the shadow tests.
+- **`BaleDemuxReader.h`** is the packet source: `Read(AVPacket*)`, `Seek(stream, min, ts, max, flags)`.
+
+`FFmpegReader` gets an optional `BaleDemuxReader`. Its one `av_read_frame` and four seek calls go through two
+private functions that use it when set, else libavformat. Nothing else in the reader changes.
+
+### Open
+
+In the seekable path, after `ParseOptions` and before `avformat_open_input`:
+
+1. Probe the first 4096 bytes and open bale_demux on the primary `IStream` (no second view).
+2. Build the context.
+3. If any step fails, destroy the handle, seek the `IStream` to 0 and continue with `avformat_open_input` as
+   today. One fixed log line with a step number and the result code.
+
+`InitFFmpegContext` then skips `avformat_find_stream_info`. The fallback is decided before any provider or
+`MediaStreamSource` exists; after that there is no switch back, and a read error ends the stream as it does now.
+
+### The context
+
+Built with `avformat_alloc_context` and `avformat_new_stream`, freed with `avformat_free_context`. It must not
+reach `avformat_close_input`, which would close a demuxer that was never opened; `Close` picks by a flag.
+
+| What the wrapper reads | Source |
+|---|---|
+| `iformat` (dereferenced for `FormatInfo`) | `av_find_input_format("matroska")`, set before the streams |
+| `url` | `""`. **Must be non-null**: `FFmpegReader` reads it as "URI source", today always true, which turns off SeekFast's retry and clean-audio re-seek |
+| `pb` | null; the reader's EOF check already allows that |
+| `start_time`, `duration`, `bit_rate`, `title` | `bale_demux_format` |
+| `chapters` | `bale_demux_chapter`, allocated by hand (libavformat's helper is private); an open end is the next start or the duration |
+| stream time base, start, duration, disposition, language, title | `bale_demux_track` |
+| video `codecpar`, frame rate, SAR, HDR and Dolby Vision side data | `bale_demux_container_video` + `bale_demux_video_params` |
+| rotation | display-matrix side data |
+| audio `codecpar` | **open question 1** |
+| attachments | `bale_demux_read_attachment` into `extradata`, only with `UseEmbeddedSubtitleFonts` |
+| cover art | not read: `attached_pic` stays empty and the thumbnail is null. Bale doesn't use it |
+| format tags other than the title | none; `MetadataTags` holds only the title. Bale doesn't call it |
+
+Any audio or video track whose codec or parameters can't be filled fails the build, so the file falls back.
+
+### Reading
+
+- `bale_demux` allocates payloads with `av_buffer_alloc`, so `AVPacket.buf` takes the buffer without a copy.
+- Before each read, `AVStream.discard` is compared with the last mask and changes go to
+  `bale_demux_set_discard`, as the packet shadow does. The providers keep setting `discard` directly.
+- Side data: skip samples, plus the mapping shared with the packet shadow (fields 44-46).
+- Errors: EOF → `AVERROR_EOF`, `E_DATA`/`E_LIMIT` → `AVERROR_INVALIDDATA`, `E_IO` → `AVERROR(EIO)`, `E_NOMEM` →
+  `AVERROR(ENOMEM)`, `E_ABORTED` → `AVERROR_EXIT`. `SkipErrors` applies as today.
+
+### Seeking
+
+`avformat_seek_file(min, ts, max, flags)` maps straight to `bale_demux_seek`; `av_seek_frame` becomes
+`(INT64_MIN, ts, ts)` with BACKWARD. A forward seek with no keyframe at or after `min` fails, like FFmpeg.
+
+### Threads, abort and close
+
+- The handle is used only on the open thread, then under `demuxMutex`.
+- `BaleDemuxIo.aborted` returns the source's `isShuttingDown`, which is what `interrupt_callback` does today. A
+  read already in progress has to return first, also as today.
+- `Close`: reader `Stop` and `Flush`, reader and providers released, context freed, handle destroyed, `IStream`
+  released.
+
+## Console limits it is sized for
+
+- **Memory** (3328 MiB): no AVIO buffer, one 64 KiB header buffer, the Cues index, and the probe window
+  (bounded at 5 MB of packets). Packets keep the existing read-ahead limits.
+- **CPU and RAM copies** (3.6-4x slower when idle): one copy per payload byte, and none for large payloads.
+- **Reads**: no second view, unlike the shadow modes, so no extra range requests.
+
+## Before `=2` is coded: open questions
+
+1. **Audio parameters.** After `find_stream_info`, FFmpeg's audio `codecpar` has values from decoded frames:
+   channel layout, sample rate, profile (E-AC-3 Atmos, DTS-HD MA), bits per raw sample, bit rate. The wrapper
+   picks decoders and output types from them. The bale_demux track has only the container's values, and **no
+   shadow compares them**. Proposal: `bale_demux_audio_params`, the audio counterpart of
+   `bale_demux_video_params`, parsing the first frame's header.
+2. **Video parameters from the demuxer.** The codecpar shadow feeds the parser FFmpeg's own container values,
+   so `bale_demux_video_params` itself is not yet compared.
+3. **Default tracks.** `av_find_best_stream` ranks by disposition, then internal probe counters that a built
+   context doesn't have, then bit rate. It may choose another default track; compare its three results.
+4. **VFW dts.** The packet shadow skips dts for Matroska video, but for VFW it is the only timestamp. Compare
+   dts whenever bale_demux gives one.
+
+## Order of work
+
+1. Packet side data, titles, attachments and rotation in the shadow (in progress).
+2. `BaleDemuxContext.h`, compared in `bale_demux=1` (answers 2 and 3); audio parameters once Bale has them.
+3. Shadow run over Bale's file spread: 0 unexplained mismatches.
+4. `BaleDemuxReader.h` and the open path: `bale_demux=2`.
+5. Console A/B against libavformat: open time, memory, seeks, audio switches, ASS with fonts, chapters, a
+   truncated file, closing during a slow read.
+6. Bale turns it on for MKV; TS follows the same steps.
