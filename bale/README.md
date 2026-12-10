@@ -1561,7 +1561,8 @@ and external subtitle files stay on libavformat. The shadow keys `bale_demux_pac
 `bale_demux_seek_packets` are ignored, as are libavformat options.
 
 The fallback is decided at open: the stream goes back to its start and libavformat opens it as without the
-key. Later there is no way back; read errors count against `SkipErrors` as with libavformat.
+key. Later there is no way back; as with libavformat, bad data
+counts against `SkipErrors`, and a failed read of the stream ends reading until the next seek.
 
     Bale demux: playing streams=%d open_ms=%lld build_ms=%lld read_bytes=%llu
     Bale demux: fallback step=%d (%d)

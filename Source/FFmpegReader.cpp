@@ -583,7 +583,10 @@ int FFmpegReader::ReadPacket()
 
     if (readResult < 0)
     {
-        if (readResult == AVERROR_EOF || (avFormatCtx->pb && avFormatCtx->pb->eof_reached))
+        // A failed read of the stream ends reading, as libavformat's pb->eof_reached does: the stream has its own
+        // retries, and each one here could wait for all of them with demuxMutex held. A seek starts again.
+        if (readResult == AVERROR_EOF || (avFormatCtx->pb && avFormatCtx->pb->eof_reached)
+            || (baleDemuxReader && readResult == AVERROR(EIO)))
         {
             DebugMessage(L"End of stream reached. Stop reading packets.\n");
             isEof = true;

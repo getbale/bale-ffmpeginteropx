@@ -83,7 +83,8 @@ A track with no packet in the probe window keeps its container values, as with F
   `bale_demux_set_discard`, as the packet shadow does. The providers keep setting `discard` directly.
 - Side data: skip samples, plus the mapping shared with the packet shadow (fields 44-46).
 - Errors: EOF → `AVERROR_EOF`, `E_DATA`/`E_LIMIT` → `AVERROR_INVALIDDATA`, `E_IO` → `AVERROR(EIO)`, `E_NOMEM` →
-  `AVERROR(ENOMEM)`, `E_ABORTED` → `AVERROR_EXIT`. `SkipErrors` applies as today.
+  `AVERROR(ENOMEM)`, `E_ABORTED` → `AVERROR_EXIT`. `SkipErrors` applies to bad data as today;
+  `EIO` ends reading, as `pb->eof_reached` does with libavformat.
 
 ### Seeking
 
