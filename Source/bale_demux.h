@@ -4,9 +4,9 @@
 /* Container demux in Bale's bale_gpu.dll (bale_demux_*), ABI 1.
    Bale's own Rust demuxers, an alternative to libavformat that this fork uses when
    MediaSourceConfig.FFmpegOptions has bale_demux set (see "Option" below) and every export resolves.
-   ABI 1 covers Matroska/WebM; MP4 and MPEG-TS take the same calls later (BALE_DEMUX_FORMAT_*).
+   ABI 1 covers Matroska/WebM and MPEG-TS/M2TS; MP4 takes the same calls later (BALE_DEMUX_FORMAT_*).
 
-   Output follows FFmpeg's demuxer as the wrapper sees it (measured with ffprobe 9.0.2, not translated):
+   Matroska output follows FFmpeg's demuxer as the wrapper sees it (measured with ffprobe 9.0.2, not translated):
    - stream indices: tracks in file order, then attachments (AVFormatContext.streams order);
    - time base 1/1000 (TimestampScale reduced); pts per frame, laced frames included: with a known block
      duration D (BlockDuration, else DefaultDuration x frames, floored to ticks) frame i of n starts at
@@ -20,6 +20,24 @@
    - after a seek, audio and video packets before the seek track's first keyframe are dropped; packets
      after it are kept even if their pts is earlier; subtitles are not dropped.
    Known deliberate differences are listed in the A/B report (MP3 BlockDuration, first AAC duration).
+
+   MPEG-TS / M2TS (188-, 192- and 204-byte packets; FFmpeg's "mpegts"), packet for packet as FFmpeg's demuxer:
+   - stream indices: the PMT ES loops, program by program in PAT order, fixed at open (streams of a later PMT
+     version are dropped); a Blu-ray TrueHD PID gives two streams, TrueHD then its AC-3 core;
+   - time base 1/90000 for every stream; pts and dts as the stream carries them (video dts included), signed:
+     a start within 60 s of the 33-bit wrap gives negative timestamps before it; discontinuities are kept;
+   - audio PES are split into frames (the first frame of a PES has its pts and pos, later ones running
+     timestamps and pos -1); H.264/HEVC are cut into access units; other video one packet per PES;
+   - BALE_DEMUX_PKT_CORRUPT on the packet after a continuity-counter gap; pos = offset of the transport packet
+     (M2TS: of its 192-byte unit) where the PES starts, -1 when another packet took it;
+   - track start_time = the stream's first pts; duration from the last 256 KiB on a seekable source of known
+     size, NOPTS otherwise; language as the ISO 639 descriptor states it ("und" kept, as FFmpeg reports it);
+     disposition hearing/visual impaired and clean effects (0x80, 0x100, 0x200); no titles, chapters or
+     attachments; H.264/HEVC width/height from bale_codecpar on the parameter sets (extradata);
+   - open reads ~5 s of packets (they are kept for read_packet, nothing is read twice) through the TS demuxer's
+     own 64 KiB buffer (read_chunk does not apply), plus the tail read for the duration. max_packet_bytes bounds
+     one PES or access unit; all assembly buffers together are bounded by 64 MiB (or 2 x max_packet_bytes when
+     larger), so a stream that never ends a PES cannot grow memory.
 
    IO model: synchronous, positional pull. The caller's read_at runs on the calling thread only, inside
    open/read_packet/seek/read_attachment. Header elements go through one internal buffer of
@@ -51,7 +69,7 @@
      2 = use bale_demux for the formats in bale_demux_formats when probe and open succeed; any open
          failure falls back to libavformat on the same stream (rewound), so 2 never loses playback.
    bale_demux_formats (decimal bit mask, 1-15, default 1): which BALE_DEMUX_FORMAT_* bits to try
-   (1 Matroska/WebM; later 2 MP4, 4 fragmented MP4 over a forward-only stream, 8 MPEG-TS). */
+   (1 Matroska/WebM, 8 MPEG-TS/M2TS; later 2 MP4, 4 fragmented MP4 over a forward-only stream). */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -68,7 +86,8 @@ extern "C" {
 #define BALE_DEMUX_E_ARG (-1)           /* null handle/pointer, struct_size too small, index out of range */
 #define BALE_DEMUX_E_DATA (-2)          /* malformed data. At open: not usable, fall back to FFmpeg. In
                                            read_packet: the bad element is skipped and the next call resyncs
-                                           at the next cluster (the wrapper's SkipErrors counter applies;
+                                           at the next cluster, MPEG-TS at the next sync byte run (the wrapper's
+                                           SkipErrors counter applies;
                                            forward-only: scans on from the bytes not yet read) */
 #define BALE_DEMUX_E_IO (-3)            /* read_at returned an error; seekable source: the handle is usable
                                            after seek/reset; forward-only source: every later read_packet
@@ -78,8 +97,8 @@ extern "C" {
                                            at open: fall back to FFmpeg */
 #define BALE_DEMUX_E_NOMEM (-5)         /* the allocator returned NULL */
 #define BALE_DEMUX_E_LIMIT (-6)         /* a size above a BaleDemuxConfig limit; at open: fall back; in
-                                           read_packet the block holding the packet is skipped and the next
-                                           call continues after it */
+                                           read_packet the block (MPEG-TS: the PES) holding the packet is
+                                           skipped and the next call continues after it */
 #define BALE_DEMUX_E_SEEK (-7)          /* the operation needs a backward read on a forward-only source */
 #define BALE_DEMUX_E_ABORTED (-8)       /* io->aborted returned nonzero (AVIOInterruptCB equivalent) */
 
@@ -93,7 +112,7 @@ extern "C" {
 #define BALE_DEMUX_FORMAT_MATROSKA 1u   /* Matroska and WebM (ABI 1) */
 #define BALE_DEMUX_FORMAT_MP4 2u        /* ISO BMFF, progressive and fragmented, seekable source (later) */
 #define BALE_DEMUX_FORMAT_FMP4_STREAM 4u /* fragmented MP4 on a forward-only source (later) */
-#define BALE_DEMUX_FORMAT_MPEGTS 8u     /* 188- and 192-byte (M2TS) transport streams (later) */
+#define BALE_DEMUX_FORMAT_MPEGTS 8u     /* 188-, 192-byte (M2TS) and 204-byte transport streams (ABI 1) */
 
 /* ABI 1 struct sizes (struct_size must be at least these). */
 #define BALE_DEMUX_IO_SIZE_1 56u
@@ -201,19 +220,22 @@ typedef struct BaleDemuxConfig {
 /* BaleDemuxFormat.flags */
 #define BALE_DEMUX_FMT_INDEX 1u  /* a seek index exists (Cues); without it the first seek scans cluster
                                     headers once (payloads skipped) and keeps what it saw */
-#define BALE_DEMUX_FMT_LIVE 2u   /* unknown-size Segment or Clusters: duration may be NOPTS */
+#define BALE_DEMUX_FMT_LIVE 2u   /* unknown-size Segment or Clusters; MPEG-TS on a forward-only source:
+                                    duration may be NOPTS */
 
 typedef struct BaleDemuxFormat {
     uint32_t struct_size;  /*  0 */
     uint32_t format;       /*  4: BALE_DEMUX_FORMAT_* */
-    const char* name;      /*  8: FFmpeg's AVInputFormat.name ("matroska,webm"), static */
+    const char* name;      /*  8: FFmpeg's AVInputFormat.name ("matroska,webm", "mpegts"), static */
     uint32_t nb_tracks;    /* 16: = AVFormatContext.nb_streams (attachments included) */
     uint32_t nb_chapters;  /* 20: first edition only, as FFmpeg */
-    int64_t start_time;    /* 24: microseconds (AV_TIME_BASE): earliest audio/video start, see track.
+    int64_t start_time;    /* 24: microseconds (AV_TIME_BASE): earliest audio/video start, see track
+                              (no audio/video: the earliest start any stream states, e.g. DVB subtitles).
                               The first bale_demux_format/bale_demux_track call reads packets ahead until
                               every audio/video track has 8 (at most 2000 packets or max_packet_bytes
                               queued); they stay queued for read_packet, nothing is read twice */
-    int64_t duration;      /* 32: microseconds; Segment Info Duration, NOPTS if absent */
+    int64_t duration;      /* 32: microseconds; Segment Info Duration (MPEG-TS: estimated, see above), NOPTS
+                              if absent */
     int64_t bit_rate;      /* 40: bits/s from size and duration, 0 = unknown */
     const char* title;     /* 48: Segment Info Title, UTF-8, NUL-terminated, NULL = none; owned by the handle */
     uint32_t flags;        /* 56 */
@@ -286,7 +308,7 @@ typedef struct BaleDemuxChapter {
 
 /* BaleDemuxPacket.flags: the AV_PKT_FLAG_* values. */
 #define BALE_DEMUX_PKT_KEY 1u      /* SimpleBlock keyframe bit, or a BlockGroup without ReferenceBlock */
-#define BALE_DEMUX_PKT_CORRUPT 2u
+#define BALE_DEMUX_PKT_CORRUPT 2u  /* MPEG-TS continuity-counter gap */
 #define BALE_DEMUX_PKT_DISCARD 4u  /* decode but do not output (MP4 priming before the edit list, later) */
 
 /* One AVPacket. data/buffer come from BaleDemuxAlloc and belong to the caller after the call; the side
@@ -295,9 +317,10 @@ typedef struct BaleDemuxPacket {
     uint32_t struct_size;            /*   0 */
     uint32_t track;                  /*   4: stream index */
     int64_t pts;                     /*   8: track time base, NOPTS */
-    int64_t dts;                     /*  16: NOPTS for Matroska video */
+    int64_t dts;                     /*  16: NOPTS for Matroska video; MPEG-TS: the stream's */
     int64_t duration;                /*  24: 0 = unknown */
-    int64_t pos;                     /*  32: byte offset of the Block payload (FFmpeg's pkt->pos), -1 */
+    int64_t pos;                     /*  32: byte offset of the Block payload (MPEG-TS: of the PES start),
+                                             FFmpeg's pkt->pos, -1 */
     uint8_t* data;                   /*  40: NULL when size is 0 */
     void* buffer;                    /*  48: alloc token */
     uint64_t size;                   /*  56 */
@@ -360,7 +383,9 @@ int32_t bale_demux_video_params(void* handle, uint32_t index, BaleVideoParams* o
 
 /* AVStream.discard: 0 = deliver, 1 = drop (AVDISCARD_ALL). Dropped tracks' payloads are skipped without
    allocation or reading: the next read_at simply starts at a higher offset (on a forward-only source the
-   callee skips the gap, see BALE_DEMUX_IO_SEEKABLE). Takes effect from the next block; packets already queued for the track are dropped.
+   callee skips the gap, see BALE_DEMUX_IO_SEEKABLE). MPEG-TS multiplexes every stream into one byte stream, so
+   there its bytes are still read and parsed, but never copied into packet memory. Takes effect from the next
+   block; packets already queued for the track are dropped.
    E_ARG for an index out of range or discard > 1. */
 int32_t bale_demux_set_discard(void* handle, uint32_t index, uint32_t discard);
 
@@ -376,7 +401,11 @@ int32_t bale_demux_read_packet(void* handle, BaleDemuxPacket* out);
    remounts instead, as it does today). E_ARG for an attachment or cover-art track, a discarded track or
    min_ts > max_ts. Never returns EOF. On any error (E_DATA/E_IO/E_LIMIT while loading the index) the
    handle reads on exactly where it was, queued packets included. With BALE_DEMUX_SEEK_ANY the keyframe
-   drop rule is not applied. Discarding the track a seek waits on ends the wait. */
+   drop rule is not applied. Discarding the track a seek waits on ends the wait.
+   MPEG-TS has no index: the seek bisects byte offsets on PES timestamps (min_ts/max_ts are not used), then lands
+   on the seek track's last keyframe with pts at or before ts (SEEK_ANY: the first PES with dts at or after ts,
+   roughly FFmpeg's landing); after a keyframe seek audio/video are dropped until that keyframe, at most 10 s
+   of stream time or 64 MiB. A seekable source of unknown size cannot bisect: E_SEEK. */
 int32_t bale_demux_seek(void* handle, int32_t track, int64_t min_ts, int64_t ts, int64_t max_ts,
                         uint32_t flags);
 
@@ -387,7 +416,9 @@ int32_t bale_demux_seek(void* handle, int32_t track, int64_t min_ts, int64_t ts,
 int64_t bale_demux_read_attachment(void* handle, uint32_t index, uint64_t offset, uint8_t* buf, uint64_t size);
 
 /* After E_IO or E_ABORTED: drops partial state and queued packets; the next read_packet resumes at the
-   next cluster after the last complete block (seekable sources) or fails with E_SEEK (forward-only). */
+   next cluster after the last complete block (seekable sources) or fails with E_SEEK (forward-only).
+   MPEG-TS keeps no partial packet across the error: reading retries the transport packet it failed on
+   (forward-only: E_SEEK if the failed read had already passed part of it). */
 void bale_demux_reset(void* handle);
 
 int32_t bale_demux_stats(void* handle, BaleDemuxStats* out);

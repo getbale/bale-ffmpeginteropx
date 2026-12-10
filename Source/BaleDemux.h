@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 extern "C"
 {
@@ -44,6 +45,7 @@ static_assert(offsetof(BaleDemuxTrack, attachment_size) == 160, "BaleDemuxTrack 
 //   Bale demux: stream=%d codec %u not mapped
 //   Bale demux: stream=%d expected: MPEG-2 extradata from CodecPrivate
 //   Bale demux: open failed (%d)
+//   Bale demux: skipped: no second view (hr=0x%08X)    Bale demux: shadow aborted (hr=0x%08X)
 //   Bale demux: result=%d streams=%d compared=%d mismatches=%d expected=%d open_ms=%lld read_bytes=%llu
 //
 // Field ids:
@@ -183,9 +185,18 @@ public:
         {
             ShadowImpl(formatCtx, primary, source, formats);
         }
+        catch (winrt::hresult_error const& error)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: shadow aborted (hr=0x%08X)\n", static_cast<unsigned>(error.code().value));
+        }
+        catch (std::bad_alloc const&)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: shadow aborted (out of memory)\n");
+        }
         catch (...)
         {
-            av_log(nullptr, AV_LOG_INFO, "Bale demux: shadow aborted by an exception\n");
+            // Exception text is never logged (it may carry paths or URLs); the HRESULT form above covers WinRT.
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: shadow aborted (hr=0x%08X)\n", static_cast<unsigned>(winrt::to_hresult()));
         }
     }
 
@@ -243,11 +254,27 @@ private:
         if (primary && SUCCEEDED(primary->Clone(view.put())) && view) return view;
         view = nullptr;
         if (!source) return view;
-        auto clone = source.CloneStream();
-        if (!clone) return view;
-        if (FAILED(CreateStreamOverRandomAccessStream(reinterpret_cast<::IUnknown*>(winrt::get_abi(clone)), IID_PPV_ARGS(view.put()))))
+        winrt::Windows::Storage::Streams::IRandomAccessStream clone{ nullptr };
+        try
+        {
+            clone = source.CloneStream();
+        }
+        catch (winrt::hresult_error const& error)
+        {
+            // An app stream without a second view (e.g. E_NOTIMPL) is a skip, not a failure.
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: no second view (hr=0x%08X)\n", static_cast<unsigned>(error.code().value));
+            return view;
+        }
+        if (!clone)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: no second view (null clone)\n");
+            return view;
+        }
+        HRESULT hr = CreateStreamOverRandomAccessStream(reinterpret_cast<::IUnknown*>(winrt::get_abi(clone)), IID_PPV_ARGS(view.put()));
+        if (FAILED(hr))
         {
             view = nullptr;
+            av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: no second view (hr=0x%08X)\n", static_cast<unsigned>(hr));
         }
         return view;
     }
@@ -303,8 +330,7 @@ private:
         session.view = SecondView(primary, source);
         if (!session.view)
         {
-            av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: no second view\n");
-            return;
+            return; // SecondView logged why
         }
 
         STATSTG status{};
@@ -443,7 +469,8 @@ private:
         c.Check(index, 16, track.start_time, stream->start_time);
         c.Check(index, 17, track.duration, stream->duration);
         const uint32_t covered = AV_DISPOSITION_DEFAULT | AV_DISPOSITION_ORIGINAL | AV_DISPOSITION_COMMENT |
-            AV_DISPOSITION_FORCED | AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_VISUAL_IMPAIRED | AV_DISPOSITION_ATTACHED_PIC;
+            AV_DISPOSITION_FORCED | AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_VISUAL_IMPAIRED | AV_DISPOSITION_CLEAN_EFFECTS |
+            AV_DISPOSITION_ATTACHED_PIC;
         c.Check(index, 18, track.disposition & covered, static_cast<uint32_t>(stream->disposition) & covered);
         const AVDictionaryEntry* language = av_dict_get(stream->metadata, "language", nullptr, 0);
         c.Check(index, 19, Language(track.language), Language(language ? language->value : nullptr));

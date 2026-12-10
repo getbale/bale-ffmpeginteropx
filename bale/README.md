@@ -1266,11 +1266,14 @@ loader and comparison in `Source/BaleDemux.h`). ABI 1 handles Matroska/WebM.
   and logs `Bale demux: bale_demux=2 not implemented yet, using libavformat`.
 
 `bale_demux_formats` (decimal bit mask, 1..15, default 1) lists the `BALE_DEMUX_FORMAT_*` bits to try:
-1 Matroska/WebM; later 2 MP4, 4 fragmented MP4 over a forward-only stream, 8 MPEG-TS.
+1 Matroska/WebM, 8 MPEG-TS/M2TS (header e16e769e); later 2 MP4, 4 fragmented MP4 over a forward-only
+stream. `9` tries both.
 
 Second view: `IStream::Clone` of the stream FFmpeg reads (its own seek pointer, so FFmpeg's position is
 never touched); when that fails, `IRandomAccessStream::CloneStream` of the app's stream wrapped with
-`CreateStreamOverRandomAccessStream`. Forward-only (`IInputStream`) and URI sources log
+`CreateStreamOverRandomAccessStream`. An app stream that cannot be cloned (e.g. `E_NOTIMPL`) logs
+`Bale demux: skipped: no second view (hr=0x...)`. Any other failure logs `Bale demux: shadow aborted
+(hr=0x...)` (never exception text). Forward-only (`IInputStream`) and URI sources log
 `Bale demux: skipped: not seekable`. The first 4096 bytes go to `bale_demux_probe`; a result outside
 `bale_demux_formats` logs `Bale demux: not probed as a supported format (N)` and stops.
 
@@ -1307,7 +1310,7 @@ Field ids:
 | 15 | extradata CRC-32 (IEEE, 0 = none) | `codecpar.extradata` |
 | 16 | start_time (stream time base) | `AVStream.start_time` |
 | 17 | duration (stream time base) | `AVStream.duration` |
-| 18 | disposition, bits default/original/comment/forced/hearing/visual/attached_pic | `AVStream.disposition` |
+| 18 | disposition, bits default/original/comment/forced/hearing/visual/clean effects/attached_pic | `AVStream.disposition` |
 | 19 | language, 3 bytes packed, 0 = none or `und` | `metadata["language"]` |
 
 Expected difference (counted in `expected=`, not a mismatch): an MPEG-2 video track where bale_demux
