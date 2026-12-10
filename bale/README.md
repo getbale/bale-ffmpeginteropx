@@ -62,8 +62,8 @@ podman image with clang-cl, lld-link and llvm-rc, as set up for uwp-linux-build 
 with clang 23.1 and an xwin sysroot of SDK 10.0.26100 with CRT 14.44. Other variables:
 `BWL_JOBS` (parallel compiles, 4), `BWL_MEM` (container memory limit and `heavy-run` size; 512M per
 job plus 1G), `BWL_LAUNCHER` (prefix for the container run, `{mem}` becomes `BWL_MEM`; defaults to
-`heavy-run --mem {mem} --` when `heavy-run` exists), `BWL_NINJA` (a ninja binary; else 1.12.1 is
-downloaded), `BWL_DEBUG_INFO=1` (`/Z7` and a PDB) and `BWL_LTO=1` (ThinLTO). `--clean` deletes
+`heavy-run --mem {mem} --` when `heavy-run` exists), `BWL_NINJA` (a host ninja binary; else the
+image's own ninja), `BWL_DEBUG_INFO=1` (`/Z7` and a PDB) and `BWL_LTO=1` (ThinLTO). `--clean` deletes
 `BWL_OUT` first.
 
 **What it fetches** (once, into `BWL_TOOLS`, each checked by SHA256 or git commit):

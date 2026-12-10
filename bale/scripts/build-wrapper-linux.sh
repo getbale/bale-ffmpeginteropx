@@ -63,8 +63,6 @@ contracts_sha256=933d0aee3bf2ec5ad04d2e19d27609a95eecec4d3ff0f50b222e2e3931819ef
 store_crt_id=Microsoft.VC.14.44.17.14.CRT.x64.Store.base
 store_crt_url=https://download.visualstudio.microsoft.com/download/pr/67cf767c-5e71-47c2-a54a-cd5631e28942/9135b03c0df53c7a0aa9bef7230a1c2ff4263a0ee7baa7e419d034f484f6bb56/Microsoft.VC.14.44.17.14.CRT.x64.Store.base.vsix
 store_crt_sha256=9135b03c0df53c7a0aa9bef7230a1c2ff4263a0ee7baa7e419d034f484f6bb56
-ninja_version=1.12.1
-ninja_sha256=6f98805688d19672bd699fbbfa2c2cf0fc054ac3df1f0e6a47664d963d530255
 
 for tool in git curl jq unzip sha256sum iconv podman g++; do
     command -v "$tool" >/dev/null || die "$tool is required"
@@ -170,14 +168,9 @@ extract "$orig_nupkg" "$orig_dir"
 extract "$contracts_nupkg" "$contracts_dir"
 extract "$store_vsix" "$store_dir"
 
-if [[ -n ${BWL_NINJA:-} ]]; then
-    ninja=$BWL_NINJA
-else
-    ninja_zip=$(fetch "https://github.com/ninja-build/ninja/releases/download/v$ninja_version/ninja-linux.zip" \
-        "$ninja_sha256" "ninja-$ninja_version-linux.zip")
-    extract "$ninja_zip" "$tools/ninja-$ninja_version"
-    ninja=$tools/ninja-$ninja_version/ninja
-fi
+# The xwin image ships ninja (/usr/local/bin, a cargo-xwin dependency); BWL_NINJA overrides it with a
+# host binary, mounted into the container.
+ninja=${BWL_NINJA:-ninja}
 
 winmd=$orig_dir/lib/uap10/FFmpegInteropX.winmd
 sdk_winmds=$contracts_dir/ref/netstandard2.0
@@ -383,7 +376,8 @@ rm -f "$out/build.ninja.new"
 # --- Build in the toolchain container ---------------------------------------------------------
 # Every path is mounted at the same place, so the ninja file and its deps log work on both sides.
 mounts=()
-for dir in "$repo" "$tools" "$sysroot" "$(dirname "$ninja")"; do mounts+=(-v "$dir:$dir:ro"); done
+for dir in "$repo" "$tools" "$sysroot"; do mounts+=(-v "$dir:$dir:ro"); done
+[[ -n ${BWL_NINJA:-} ]] && mounts+=(-v "$(dirname "$ninja"):$(dirname "$ninja"):ro")
 mounts+=(-v "$out:$out")
 log "building in $image ($jobs jobs${launcher:+, via ${launcher%% *}})"
 # shellcheck disable=SC2086 # launcher is a command prefix and splits on purpose
