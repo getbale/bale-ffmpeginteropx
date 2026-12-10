@@ -1459,7 +1459,7 @@ stream's packet number in the window, `read_bytes` what bale_demux read from the
 | id | field | FFmpeg value |
 |---|---|---|
 | 30 | pts | `AVPacket.pts` |
-| 31 | dts (not compared for Matroska video: bale_demux leaves it NOPTS by design) | `AVPacket.dts` |
+| 31 | dts (for Matroska video only when bale_demux gives one, i.e. VFW; otherwise NOPTS by design) | `AVPacket.dts` |
 | 32 | duration | `AVPacket.duration` |
 | 33 | size | `AVPacket.size` |
 | 34 | key flag | `AV_PKT_FLAG_KEY` |

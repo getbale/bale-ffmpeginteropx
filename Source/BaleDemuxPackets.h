@@ -51,7 +51,7 @@ extern "C"
 //   Bale demux: packets window=%d read error (%d)       Bale demux: packets window=%d limit reached (%d)
 //
 // Field ids (window 0 is the open window; index counts the stream's FFmpeg packets in the window):
-//   30 pts   31 dts (not for Matroska video: ours NOPTS by design)   32 duration   33 size
+//   30 pts   31 dts (Matroska video: only when ours has one, VFW)   32 duration   33 size
 //   34 key flag   35 corrupt flag   36 discard flag   37 payload CRC-32   38 skip samples start
 //   39 skip samples end   40 seek result (ours = BALE_DEMUX_E_*, ffmpeg 0; the window closes)
 //   41 landing pts and 42 landing key flag (first packet of each stream after a seek)
@@ -623,7 +623,8 @@ private:
         compared++;
         size_t size = theirs->size > 0 ? static_cast<size_t>(theirs->size) : 0;
         Check(s, 30, ours.pts, theirs->pts);
-        if (!matroskaVideo[s]) Check(s, 31, ours.dts, theirs->dts);
+        // Matroska video has a dts only where the container states one (VFW: its only timestamp).
+        if (!matroskaVideo[s] || ours.dts != BALE_DEMUX_NOPTS) Check(s, 31, ours.dts, theirs->dts);
         Check(s, 32, ours.duration, theirs->duration);
         Check(s, 33, static_cast<long long>(ours.size), static_cast<long long>(size));
         Check(s, 34, (ours.flags & BALE_DEMUX_PKT_KEY) ? 1 : 0, (theirs->flags & AV_PKT_FLAG_KEY) ? 1 : 0);
