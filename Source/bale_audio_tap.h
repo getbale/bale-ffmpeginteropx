@@ -33,10 +33,13 @@
    = no block had a pts: 0, a timeline from the capture's start). pts_100ns is always an integer: an event without
    a pts of its own gets start_pts_100ns + its offset's duration and "pts_estimated":true.
    offset = the frame in the WAV where the event happened. Kinds and their extra fields:
-     block           frames                    every write that was copied (or cut by "full")
      gap             frames, expected_pts_100ns, delta_100ns
-                                               a block's pts is more than one sample away from the previous
-                                               block's pts + duration (delta = pts - expected; negative = back)
+                                               a block's pts is more than 1 ms + one sample (10000 +
+                                               ceil(1e7 / rate) units) away from the previous block's pts +
+                                               duration (delta = pts - expected; negative = back); the 1 ms
+                                               covers container rounding (MKV), and each block's own pts
+                                               restarts the chain so rounding never accumulates
+   Writes are not logged one by one (counts.blocks has them).
      discontinuity   -                         BALE_AUDIO_TAP_EVENT_DISCONTINUITY: no gap across it
      switch          -                         BALE_AUDIO_TAP_EVENT_SWITCH: no gap across it
      bad_args        frames, channels, sample_rate   a refused write while armed
