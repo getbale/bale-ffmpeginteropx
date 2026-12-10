@@ -6,22 +6,29 @@
    MediaSourceConfig.FFmpegOptions has bale_demux set (see "Option" below) and every export resolves.
    ABI 1 covers Matroska/WebM and MPEG-TS/M2TS; MP4 takes the same calls later (BALE_DEMUX_FORMAT_*).
 
-   Matroska output follows FFmpeg's demuxer as the wrapper sees it (measured with ffprobe 9.0.2, not translated):
+   Matroska output follows FFmpeg's demuxer as the wrapper sees it (measured with FFmpeg 9.1 at 74e43935, the
+   build the wrapper links, not translated):
    - stream indices: tracks in file order, then attachments (AVFormatContext.streams order);
    - time base 1/1000 (TimestampScale reduced); pts per frame, laced frames included: with a known block
-     duration D (BlockDuration, else DefaultDuration x frames, floored to ticks) frame i of n starts at
-     block + floor(i*D/n); otherwise each frame ends where the next starts, using the frame's own sample
-     count floored to ticks;
+     duration D (BlockDuration, else DefaultDuration x frames rounded to the nearest tick, halves up: 24000/1001
+     fps gives 42) frame i of n starts at block + floor(i*D/n); otherwise each frame ends where the next starts,
+     using the frame's own sample count floored to ticks, and a frame after one of unknown length (no sample
+     count, e.g. TrueHD) has no pts or dts;
+   - MP3 (parsed fully by FFmpeg): the duration is the frame's own sample count floored to ticks, whatever
+     BlockDuration or DefaultDuration say;
+   - VFW (V_MS/VFW/FOURCC) video: block timestamps are decode order: dts = the block timestamp, pts
+     BALE_DEMUX_NOPTS, except MPEG-4 B-VOPs (first VOP's vop_coding_type 2), which get pts = dts as FFmpeg's
+     generic layer gives them;
    - CodecDelay is subtracted from every audio timestamp (rounded half up to ticks) and given as
      initial_padding and as skip_samples on the first packet; DiscardPadding becomes discard_padding on
      the block's last frame and the duration is left as the container states it;
-   - video dts is BALE_DEMUX_NOPTS (Matroska stores none; FFmpeg's guessed dts comes from its generic
+   - other video dts is BALE_DEMUX_NOPTS (Matroska stores none; FFmpeg's guessed dts comes from its generic
      layer and the wrapper does not use it), audio/subtitle dts = pts;
    - after a seek, audio and video packets before the seek track's first keyframe are dropped; packets
-     after it are kept even if their pts is earlier; subtitles are not dropped.
-   Known deliberate differences are listed in the A/B report (MP3 BlockDuration, first AAC duration; VFW
-   (V_MS/VFW/FOURCC) video: FFmpeg reads the block timestamps as dts and leaves some pts unset, here every
-   packet has its block timestamp as pts).
+     after it are kept even if their pts is earlier; subtitles are not dropped. TrueHD/MLP then drop frames
+     until the first one with a major sync, which takes the pts, dts and pos of the first frame read after the
+     seek (FFmpeg's parser starts out of sync).
+   Known differences are listed in the A/B report (first AAC duration).
 
    MPEG-TS / M2TS (188-, 192- and 204-byte packets; FFmpeg's "mpegts"), packet for packet as FFmpeg's demuxer:
    - stream indices: the PMT ES loops, program by program in PAT order, fixed at open (streams of a later PMT
@@ -30,7 +37,11 @@
      a start within 60 s of the 33-bit wrap gives negative timestamps before it; discontinuities are kept;
    - audio PES are split into frames (the first frame of a PES has its pts and pos, later ones running
      timestamps as av_add_stable gives them, and pos -1; durations one frame rounded down); H.264/HEVC are cut
-     into access units; other video one packet per PES;
+     into access units where FFmpeg's parsers cut them (once a picture has begun: its next first slice, or an
+     H.264 SEI/SPS/PPS/delimiter, HEVC VPS..EOB/prefix SEI; key: H.264 IDR or a recovery-point SEI before the
+     first slice, HEVC IRAP); other video one packet per PES. After a seek the bytes before the first start
+     code join the first access unit, and TrueHD waits for a major sync as in Matroska (the frames after it
+     run on from the first frame's pts until the next PES timestamp);
    - BALE_DEMUX_PKT_CORRUPT on the packet after a continuity-counter gap; pos = offset of the transport packet
      (M2TS: of its 192-byte unit) where the PES starts, -1 when another packet took it;
    - track start_time and duration as in "Stream timings" below, the end of each stream from the last 256 KiB
@@ -423,19 +434,38 @@ int32_t bale_demux_set_discard(void* handle, uint32_t index, uint32_t discard);
    one per call; the block's later frames are read when their turn comes. */
 int32_t bale_demux_read_packet(void* handle, BaleDemuxPacket* out);
 
-/* avformat_seek_file semantics in `track`'s time base: lands on the last keyframe of `track` at or
-   before ts (via Cues, else a one-time cluster scan), within [min_ts, max_ts] when possible, else the
-   nearest keyframe; av_seek_frame(BACKWARD) is (INT64_MIN, ts, ts). track = -1 uses the first
+/* avformat_seek_file as FFmpeg 9.1 runs it for these containers, in `track`'s time base. Matroska and MPEG-TS
+   have no read_seek2, so libavformat falls back to av_seek_frame: BACKWARD when ts is further from min_ts than
+   from max_ts (unsigned distances; INT64_MIN/INT64_MAX ends count as far), forward otherwise. The wrapper's
+   forward seek (min_ts between the position and ts, max_ts INT64_MAX) is forward; its backward seek
+   (INT64_MIN, ts) and av_seek_frame(BACKWARD), (INT64_MIN, ts, ts), are backward. min_ts/max_ts do nothing else.
+   Matroska: ts is raised to the first index entry; backward lands on the last keyframe of `track` at or before
+   ts, forward on the first at or after it (Cues, else every keyframe: a one-time cluster scan plus a walk);
+   when a forward seek finds none, on the last at or before ts (avformat_seek_file's retry; FFmpeg fails the
+   seek instead when no keyframe is at or after min_ts either). track = -1 uses the first
    non-discarded video track, else the first non-discarded track (none: no keyframe wait). Queued frames,
    partial laces and per-codec duration state are dropped. E_SEEK on a forward-only source (the app
    remounts instead, as it does today). E_ARG for an attachment or cover-art track, a discarded track or
    min_ts > max_ts. Never returns EOF. On any error (E_DATA/E_IO/E_LIMIT while loading the index) the
    handle reads on exactly where it was, queued packets included. With BALE_DEMUX_SEEK_ANY the keyframe
-   drop rule is not applied. Discarding the track a seek waits on ends the wait.
-   MPEG-TS has no index: the seek bisects byte offsets on PES timestamps (min_ts/max_ts are not used), then lands
-   on the seek track's last keyframe with pts at or before ts (SEEK_ANY: the first PES with dts at or after ts,
-   roughly FFmpeg's landing); after a keyframe seek audio/video are dropped until that keyframe, at most 10 s
-   of stream time or 64 MiB. A seekable source of unknown size cannot bisect: E_SEEK. */
+   drop rule is not applied; Matroska instead drops whole audio/video blocks before ts until the first one at
+   or after ts (subtitles pass), as FFmpeg does. Discarding the track a seek waits on ends the wait.
+   Matroska without Cues lands where FFmpeg does (measured, independent of what was read before the seek),
+   also on keyframes that are not their cluster's first. The scan keeps each cluster's first keyframe; the
+   seek then walks block headers from the cluster of the last one at or before ts to the first keyframe after
+   ts, at most 64 MiB: past that a backward seek lands on the last keyframe found within it, a forward one on
+   the next scanned cluster at or after ts. FFmpeg differs only where its own index is incomplete or larger:
+   blocks of a track it discarded while reading are not indexed, past 1 MiB of index per stream it thins the
+   index, and with Cues it also indexes the keyframes it has read.
+   MPEG-TS has no index: FFmpeg's generic timestamp search (ff_gen_search behaviour, measured). A probe demuxes
+   from a byte offset (rounded up to the packet grid, nothing in flight) to the first packet of the seek track
+   with a dts and a position at or after it; the search brackets ts between the file's first and last such
+   packet (the last found stepping back from the end in doubling windows from 1 KiB), then interpolates,
+   bisects when an interpolation did not move the bracket, and steps linearly after that. Forward lands on the
+   first probed packet with dts at or after ts, backward on the last at or before it; reading starts at its
+   transport packet, nothing is dropped (the first packets need not be keyframes; SEEK_ANY changes nothing).
+   Each probe reads at most 64 MiB. FFmpeg also caches the probed packets as an index for later seeks; this
+   search starts afresh each time. A seekable source of unknown size cannot search: E_SEEK. */
 int32_t bale_demux_seek(void* handle, int32_t track, int64_t min_ts, int64_t ts, int64_t max_ts,
                         uint32_t flags);
 
