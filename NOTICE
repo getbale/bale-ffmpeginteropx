@@ -28,6 +28,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/bale_swr.h
              Source/BaleTrueHd.h
              Source/bale_truehd.h
+             Source/bale_vorbis.h
              Source/bale_tonemap.h (copied from Bale)
              Source/GpuDecoderImagePool.h
              Source/GpuDecoderSampleProvider.h
