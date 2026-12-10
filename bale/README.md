@@ -38,6 +38,94 @@ Allocation behaviour is unchanged.
 Console (Bale fa9cb09, as Bale reported, 2026-12-01): 2.8 MiB of FFmpeg heap during a 1080p
 system-decoder play, 67.6 MiB during a 4K Dolby Vision play through d3d11va.
 
+## Local Linux build (compile check)
+
+`bale/scripts/build-wrapper-linux.sh` compiles every `Source/*.cpp` the vcxproj compiles for
+Release_UWP x64 with clang-cl and links `FFmpegInteropX.dll` with lld-link, on Linux, with no
+Windows, Visual Studio or Wine. It is for checking C++ changes in seconds before a push; GitHub
+Actions (`bale-wrapper.yml`, MSVC) stays the only source of published packages, and a Linux DLL is
+never shipped or tested on the console in place of a CI build.
+
+```sh
+export BWL_TOOLS=/path/on/a/big/disk/bale-wrapper-linux   # tools and pinned inputs, kept
+export BWL_OUT=/path/on/a/big/disk/wrapper-linux-out      # build output, disposable
+export BWL_XWIN_SYSROOT=/path/to/xwin                     # Windows SDK 10.0.26100 + CRT
+export BWL_IMAGE=localhost/uwplb-xwin:latest              # clang-cl, lld-link, llvm-rc
+bale/scripts/build-wrapper-linux.sh                       # build (incremental)
+bale/scripts/build-wrapper-linux.sh --compile-only        # compile only, no rc/link
+bale/scripts/build-wrapper-linux.sh -- Source/VideoFrame.obj   # one file (ninja target)
+```
+
+**Prerequisites.** podman, git, curl, jq, unzip, iconv and g++ on the host; an xwin sysroot and a
+podman image with clang-cl, lld-link and llvm-rc, as set up for uwp-linux-build (its
+`UWPLB_XWIN_SYSROOT` and `UWPLB_XWIN_IMAGE` are used when the `BWL_*` variables aren't set). Tested
+with clang 23.1 and an xwin sysroot of SDK 10.0.26100 with CRT 14.44. Other variables:
+`BWL_JOBS` (parallel compiles, 4), `BWL_MEM` (container memory limit and `heavy-run` size; 512M per
+job plus 1G), `BWL_LAUNCHER` (prefix for the container run, `{mem}` becomes `BWL_MEM`; defaults to
+`heavy-run --mem {mem} --` when `heavy-run` exists), `BWL_NINJA` (a ninja binary; else 1.12.1 is
+downloaded), `BWL_DEBUG_INFO=1` (`/Z7` and a PDB) and `BWL_LTO=1` (ThinLTO). `--clean` deletes
+`BWL_OUT` first.
+
+**What it fetches** (once, into `BWL_TOOLS`, each checked by SHA256 or git commit):
+
+- C++/WinRT 2.0.230524.4 (the `packages.config` version) built from source with g++ — cppwinrt
+  builds natively on Linux — with microsoft/winmd at the commit its CMakeLists pins.
+- Windows SDK 10.0.26100 metadata from `Microsoft.Windows.SDK.Contracts` 10.0.26100.1 (the
+  per-contract winmds of the SDK's References folder) for the platform projection.
+- The component projection (`module.g.cpp`, `*.g.h`, `*.g.cpp`) from the original 2.1.0 winmd
+  (`ffmpeginteropx-wrapper.json` pin): the IDL is frozen, so no MIDL step is needed. The arguments
+  are those of `CppWinRT.targets` (`-name FFmpegInteropX -pch pch.h -prefix -opt -overwrite`).
+- Native FFmpeg from `ffmpeg-native.json` (the same release and hash as CI).
+- The app-container CRT import libraries (`Microsoft.VC.14.44.17.14.CRT.x64.Store.base`, from the
+  Visual Studio 17 manifest), so the DLL imports `VCRUNTIME140_APP.dll`/`MSVCP140_APP.dll` like the
+  CI build; xwin ships only the desktop ones.
+
+**Flags.** Taken from the CI build's compiler command line (recorded in its PDB) and the vcxproj:
+`/W4 /O2 /Oi /Oy- /Gy /GS /EHsc /MD /std:c++20 /bigobj /fp:precise`, `_WINRT_DLL NDEBUG UWP
+WINAPI_FAMILY=WINAPI_FAMILY_APP __WRL_NO_DEFAULT_LIB__ _WINDLL _UNICODE UNICODE`, `pch.h` as the
+precompiled header; link `/DLL /APPCONTAINER /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF` with the `.def`
+file, FFmpeg's libs, `shcore runtimeobject mfuuid dxguid WindowsApp`. The source list comes from the
+vcxproj's `ClCompile` items at each run.
+
+**Measured** (this machine, clang 23.1, 4 jobs, `hyperfine`): clean build 30.8 s (σ 0.01 s, 2
+runs; 20 s of it is `FFmpegMediaSource.cpp`); rebuild after touching one file 1.9 s
+(`VideoFrame.cpp`) to 20.2 s (`FFmpegMediaSource.cpp`), 3 runs each; nothing to do 0.9 s. Peak
+container memory of a clean build about 0.7 GB.
+
+**Compared with the CI DLL** (bale.129, MSVC 14.52.37025, `/GL`): the same exports
+(`DllCanUnloadNow`, `DllGetActivationFactory`, `bale_audio_switch_feed`, `bale_rav1g_prewarm`,
+`bale_rav1g_prewarm_prepare`); the same 39 imported DLLs, all of which CI also imports (CI has one
+more, `api-ms-win-core-processthreads-l1-1-1.dll`), no clang runtime DLL; AMD64 with the
+APPCONTAINER, DYNAMIC_BASE, HIGH_ENTROPY_VA and NX_COMPAT flags. The DLL is 3.2 MB against 2.1 MB
+(`.text` 1.5 MB against 0.9 MB; ThinLTO doesn't change that) and has a 9-byte `.tls` section.
+
+**Known differences from the MSVC build**, all inside the output folder; the checkout is never
+changed:
+
+- Compiler and STL: clang-cl with the 14.44 CRT/STL headers of the xwin sysroot instead of MSVC
+  14.52. The generated code differs; the DLL is a compile and link check, not a release candidate.
+- `<cstdlib>` names `getenv` and `system`, which the UCRT declares only for desktop apps. MSVC
+  accepts this for `WINAPI_FAMILY_APP`; clang-cl doesn't, so a forced include declares the two as
+  the UCRT would.
+- Case: Windows ignores the case of `#include` names, Linux doesn't. Includes that differ only in
+  case from an existing header (`AVCodecContextHelpers.h`, `<Mfapi.h>`, ...) get a link in the
+  output folder.
+- `text_encoding_detect.cpp` (upstream) uses `unsigned char(0xFF)`, a functional cast MSVC accepts
+  and clang rejects; it is compiled from a copy with `static_cast<unsigned char>(0xFF)`. The script
+  stops if the fix no longer applies.
+- `FFmpegInteropX.rc` is UTF-16 and the `.def` has a UTF-8 BOM; llvm-rc and lld-link get converted
+  copies. `winres.h` (ATL/MFC, not in xwin) is replaced by a two-line header.
+- `-mcx16`: MSVC inlines 16-byte compare-exchange on x64 (C++/WinRT's weak references); clang
+  otherwise calls a helper that doesn't exist on Windows.
+- No `/Zi` PDB by default, no `/GL`, and clang's `/W4` warns about different things than MSVC's.
+  At bale.129 it raised (unique sites): 30 `-Wunused-variable` (28 in the generated
+  `Windows.Foundation.Collections.h`, 2 in `StringUtils.h`), 19 `-Wnontrivial-memcall` (C++/WinRT
+  `base.h`), 9 `-Wsign-compare`, 4 `-Wdelete-non-abstract-non-virtual-dtor` (`AudioFilterFactory`,
+  `VideoFilterFactory`), 3 `-Wunused-private-field`, 3 `-Wreorder-ctor`, 3
+  `-Wpointer-bool-conversion` (`UncompressedVideoSampleProvider.cpp` tests arrays such as
+  `avFrame->data` for null), 2 `-Wswitch`, 3 missing-initializer/braces, 1
+  `-Wunused-but-set-variable`, and `-Wmicrosoft-sealed`/`-Wmicrosoft-abstract`.
+
 ## Tone map option
 
 `MediaSourceConfig.FFmpegOptions["bale_tonemap"]` accepts decimal strings:
