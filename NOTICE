@@ -28,6 +28,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/bale_sub_dvd.h
              Source/BaleMpa.h
              Source/bale_mpa.h (copied from Bale)
+             Source/bale_pcm.h (copied from Bale)
              Source/BaleFlac.h
              Source/bale_flac.h
              Source/BaleOpus.h
