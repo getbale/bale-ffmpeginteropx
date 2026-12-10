@@ -256,11 +256,10 @@ public:
                 skipStart = pendingSkip;
                 pendingSkip = 0;
             }
-            int64_t skipEnd = 0;
-            if (discardPadding > 0 && discardPadding <= static_cast<uint64_t>(samples - skipStart))
-            {
-                skipEnd = discardPadding;
-            }
+            // bale_vorbis may return the last packet's samples split differently from FFmpeg (e.g. 128
+            // where FFmpeg gives 576), so padding larger than this block trims all of it rather than
+            // none.
+            int64_t skipEnd = std::min<int64_t>(discardPadding, samples - skipStart);
             clockSamples += skipStart;
             int64_t outSamples = samples - skipStart - skipEnd;
             if (outSamples <= 0)
