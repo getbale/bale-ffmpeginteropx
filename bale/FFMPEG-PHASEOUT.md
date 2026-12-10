@@ -329,8 +329,10 @@ fragments beyond the existing queue limits (3.3 GB app budget, packet queues are
    (base: `shiguredo_mp4`, Apache-2.0). Each container runs in **shadow mode first** (`bale_demux=1`:
    parse alongside libavformat on the console and log differences) before it takes over (`=2`).
    Dolby Vision in MKV (BlockAdditionMapping / dvcC) is read from the start, built from the spec and
-   tested with remuxed samples. MPEG-TS/M2TS waits on a count of how many library files play directly
-   in that container. Fonts and chapters stay with Silo; FFmpeg's guessed video dts is not needed (the
+   tested with remuxed samples. MPEG-TS/M2TS waited on a count of the library's containers (Bale, read-only
+   through Silo, 2026-12-10; one per catalog item, the server's best file, 97,853 items): MKV/WebM 91.6%,
+   MP4/M4V/MOV 7.1%, AVI 0.9%, TS/M2TS/MTS 0.3% (303), MPEG-PS 26. So MKV then MP4 cover ~98.7%; TS and AVI
+   stay on FFmpeg until the rest is done. Fonts and chapters stay with Silo; FFmpeg's guessed video dts is not needed (the
    wrapper reads dts only when a packet has no pts).
 
 ## 7. Original open questions (answered above)
