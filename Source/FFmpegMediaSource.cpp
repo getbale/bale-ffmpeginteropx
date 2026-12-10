@@ -20,6 +20,7 @@
 #include "BaleTrueHd.h"
 #include "BaleAlac.h"
 #include "BaleMpa.h"
+#include "BalePcm.h"
 #include "BaleFlac.h"
 #include "BaleOpus.h"
 #include "BaleVorbis.h"
@@ -2558,6 +2559,23 @@ namespace winrt::FFmpegInteropX::implementation
                         mpa.Available() ? "create failed" : mpa.unavailableReason);
                 }
             }
+            if (balePcmDecoder > 0 && BalePcmExports::CodecFor(avAudioCodecCtx->codec_id) != 0)
+            {
+                // Bale: unpack PCM/LPCM in bale_gpu (bale_pcm_* ABI 1); FFmpeg decodes when it can't.
+                auto& pcm = BalePcmExports::Get();
+                const char* reason = nullptr;
+                void* handle = pcm.Open(avAudioCodecCtx, reason);
+                if (handle)
+                {
+                    uncompressed = new BalePcmAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, pcm, handle);
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: PCM stream %d decoded by bale_gpu (codec %u, %d ch %d Hz)\n", index,
+                        BalePcmExports::CodecFor(avAudioCodecCtx->codec_id), avAudioCodecCtx->ch_layout.nb_channels, avAudioCodecCtx->sample_rate);
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: PCM stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
+                }
+            }
             if (!uncompressed)
             {
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
@@ -2995,6 +3013,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_vorbis_decoder") { target = &baleVorbisDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_alac_decoder") { target = &baleAlacDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_mp2_decoder") { target = &baleMp2Decoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_pcm_decoder") { target = &balePcmDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvd_decoder") { target = &baleSubDvdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }

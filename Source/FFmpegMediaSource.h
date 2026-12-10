@@ -421,6 +421,9 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = decode MPEG audio Layer I/II with bale_gpu's bale_mpa_* (ABI 1) instead of FFmpeg's mp1/mp2
         // decoders; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
         int baleMp2Decoder = 0;
+        // Bale: 1 = decode PCM/LPCM (container pcm_*, pcm_bluray, pcm_dvd) with bale_gpu's bale_pcm_* (ABI 1)
+        // instead of FFmpeg's pcm_* decoders; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
+        int balePcmDecoder = 0;
         // Bale: 1 = decode DVD subtitles (sink mode only) with bale_gpu's bale_sub_dvd_* (ABI 1) instead of
         // FFmpeg's dvdsub decoder; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
         int baleSubDvdDecoder = 0;

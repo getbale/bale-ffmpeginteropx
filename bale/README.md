@@ -1179,6 +1179,35 @@ to FFmpeg's `mp2float` on 68 Layer II files (mono, stereo, joint stereo, dual ch
 Matroska, MP4, MPEG-TS), 118-124 dB SNR. Frame splitter checked under ASan/UBSan against FFmpeg's
 packets on the same 68 files. Layer I was not A/B-tested. Console untested.
 
+## PCM/LPCM decoder in bale_gpu
+
+`bale_pcm_decoder=1` (0..1, unset/0 = FFmpeg's `pcm_*` decoders, as upstream) unpacks PCM with
+`bale_pcm_*` ABI 1 in Bale's `bale_gpu.dll` (contract in `Source/bale_pcm.h`): container PCM
+(`pcm_u8`, `pcm_s8`, `pcm_s16le/be`, `pcm_s24le/be`, `pcm_s32le/be`, `pcm_f32le/be`, `pcm_f64le/be`),
+Blu-ray LPCM (`pcm_bluray`) and DVD-Video LPCM (`pcm_dvd`). Any other codec id keeps FFmpeg. Container
+PCM creates the handle from the codec context's channel count (1-32) and its channel mask when the
+layout is native order with exactly that many channels (else 0); Blu-ray/DVD create with 0/0, as each
+packet's header gives rate and layout. A count or create the decoder rejects keeps FFmpeg.
+
+`BalePcmAudioSampleProvider` (`Source/BalePcm.h`) feeds one packet per call and copies the block once
+into an interleaved `AVFrame` in FFmpeg's own sample format for the codec (U8, S16, S32 with 20/24-bit
+left-justified, FLT, DBL), the layout from the block's mask (FFmpeg's default for the count when the
+mask does not have one bit per channel) and the block's rate (the codec context's for container PCM).
+The codec context stays open, so the media type set at open is the one FFmpeg probed; for Blu-ray/DVD
+that comes from `avformat_find_stream_info` decoding the first packet, and the first block (always
+`FORMAT_CHANGED`) then matches it. `FORMAT_CHANGED` is logged (`Bale audio: PCM format C ch R Hz B bit`)
+and the block used as usual: `CreateBufferFromFrame`'s format check updates the media type and rebuilds
+the resampler when it differs, as for TrueHD's `E_LAYOUT`. `NO_OUTPUT` reads the next packet; `E_DATA`
+and `E_FORMAT` drop the packet with a warning (first 5 each). Every block takes its packet's pts, as
+FFmpeg's PCM decoders do (DVD included: the carried bytes are less than one sample group, and anchoring
+on each packet avoids drift after loss or a seek); the sample clock is used only for a packet without a
+pts. Flush calls `bale_pcm_reset`, which drops the DVD carry.
+
+Logs `Bale audio: PCM stream N decoded by bale_gpu (codec K, C ch R Hz)`, or `Bale audio: PCM stream
+N: bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, channel count,
+create failed). Linux A/B of the decoder (in Bale): byte-identical output to FFmpeg on 89 files (WAV,
+Matroska, MOV, MP4, M2TS, VOB; 1-8 ch; 32-192 kHz; 16/20/24-bit DVD). Console untested.
+
 ## Audio conversion in bale_gpu
 
 `bale_swr=1` (0..1, unset/0 = libswresample, as upstream) converts decoded audio with `bale_swr_*` ABI 1
