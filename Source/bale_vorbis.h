@@ -49,7 +49,12 @@ typedef struct BaleVorbisBlock {
     uint32_t channels;     /* 1..8 */
     uint32_t sample_rate;  /* from the identification header */
     uint32_t samples;      /* per channel; 0 for the first packet after create/reset */
-    uint32_t reserved[3];  /* zero */
+    uint32_t primed_samples; /* first packet after create/reset: the samples FFmpeg's decoder outputs for it
+                                and discards (its first-frame skip, lewton get_decoded_sample_count); a
+                                start skip in that packet's side data counts them first. 0 otherwise, and
+                                0 from a bale_gpu that predates the field (the caller then also drops that many
+                                real samples at the start of a stream). */
+    uint32_t reserved[2];  /* zero */
 } BaleVorbisBlock;
 
 uint32_t bale_vorbis_abi_version(void); /* returns 1 */

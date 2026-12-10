@@ -222,6 +222,10 @@ public:
             if (samples <= 0)
             {
                 // The first packet after create/reset primes the overlap window; nothing to emit.
+                // FFmpeg's decoder outputs primed_samples for it and drops them, and a start skip in
+                // the side data (e.g. Matroska's from libvorbis' 128-sample initial padding) covers
+                // those first, so only the rest trims real samples.
+                pendingSkip = std::max<int64_t>(0, pendingSkip - static_cast<int64_t>(block.primed_samples));
                 continue;
             }
             if (block.sample_rate == 0 || static_cast<int>(block.sample_rate) != m_pAvCodecCtx->sample_rate)
