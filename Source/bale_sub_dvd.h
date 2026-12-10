@@ -29,8 +29,8 @@ extern "C" {
 #define BALE_SUB_DVD_NONE 0      /* nothing to show yet: a partial SPU, no start command, or nothing visible */
 #define BALE_SUB_DVD_E_ARG (-1)  /* null handle/pointer */
 #define BALE_SUB_DVD_E_DATA (-2) /* malformed SPU; dropped, the handle stays usable */
-#define BALE_SUB_DVD_E_SIZE (-3) /* SPU over 64 KiB, an area over 1920x1080 or over 64 control sequences;
-                                    dropped */
+#define BALE_SUB_DVD_E_SIZE (-3) /* SPU over 64 KiB or an area over 1920x1080; dropped. (Only the first 64
+                                    control sequences are read; later ones are ignored, not an error.) */
 
 /* The rect of Bale's bitmap subtitle sink (bale_sub_bitmap_* ABI 1: x, y, w, h, linesize, nb_colors, indices,
    palette as native-endian 0xAARRGGBB with straight alpha; defined in BaleSubtitleSink.h), so the caller passes
