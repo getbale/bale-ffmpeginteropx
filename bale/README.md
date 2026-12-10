@@ -1279,6 +1279,59 @@ standard-following differences listed in the header (default CLUT instead of a g
 reduced CLUT entry applied, non-modifying-colour pixels keep x advancing, canvas always the display
 definition or 720x576). Console untested.
 
+`bale_codecpar=1` (0..1, unset/0 = upstream: nothing is called; 2 is reserved for "use bale_gpu's
+values") is a shadow check of Bale's Rust video parameter parser, `bale_codecpar_video` ABI 1 in
+`bale_gpu.dll` (contract in `Source/bale_codecpar.h`, seam in `Source/BaleCodecPar.h`). At open, after
+`avformat_find_stream_info`, each video stream (not attached pictures) is parsed once, just before
+`CreateVideoStream`, and compared field by field with FFmpeg's codecpar. Nothing changes: FFmpeg's
+values, the route and the pool size stay as they are. Inputs: the extradata, and a container
+description from the AVStream (codec, size, stream SAR, `avg_frame_rate` except for raw elementary
+streams, coded side data mastering display / content light / Dolby Vision configuration, the latter
+re-serialised as a dvcC record). Colour, chroma siting and field order are passed as not stated, so the
+parser's bitstream values are compared. No keyframe is passed (`first_frame` NULL): the packets
+`avformat_find_stream_info` buffered are not reachable through FFmpeg's public API and reading one
+would disturb playback, so streams with in-band-only parameter sets (avc3/hev1, Annex B) report
+`result=-2` and compare nothing. `bale_codecpar_keyframe` is not used yet.
+
+Log lines (numbers only):
+
+```
+Bale codecpar: stream=%d no keyframe passed (first_frame NULL)
+Bale codecpar: mismatch stream=%d field=%d ours=%lld ffmpeg=%lld
+Bale codecpar: stream=%d result=%d compared=%d mismatches=%d expected=%d us=%lld
+Bale codecpar: unavailable (reason)            (once per process: bale_gpu not loaded, exports missing, ABI version not 1)
+```
+
+`result` is the call's return (0 OK, -1 E_ARG, -2 E_DATA, -3 E_UNSUPPORTED; nothing is compared below
+0), `us` the call time in microseconds. A field is compared only when the parser marks it valid and
+FFmpeg states a value.
+
+| id | field | FFmpeg side |
+|---|---|---|
+| 1 | codec | `codec_id` |
+| 2, 3 | profile, level | `profile`, `level` |
+| 4, 5 | width, height | `width`, `height` |
+| 6, 7 | SAR num, den (reduced) | stream SAR, else codecpar SAR |
+| 8, 9 | frame rate num, den (reduced) | `framerate`, else `avg_frame_rate` |
+| 10 | bit depth | pix_fmt luma depth, else `bits_per_raw_sample` |
+| 11 | chroma format (0 mono, 1 4:2:0, 2 4:2:2, 3 4:4:4) | pix_fmt |
+| 12–15 | primaries, transfer, matrix, range | `color_primaries`, `color_trc`, `color_space`, `color_range` |
+| 16, 17 | chroma location, field order | `chroma_location`, `field_order` |
+| 18 | NAL length size | avcC/hvcC `lengthSizeMinusOne + 1`, 0 = Annex B |
+| 19 | DPB size | the wrapper's C++ walker `D3D11DecoderPoolSize::DecodedPictureBuffer` (when it reads one) |
+| 20 | reorder frames | `video_delay` |
+| 21–31 | has mastering, primaries R x,y G x,y B x,y white x,y (0.00002), max, min (0.0001 cd/m²) | coded side data |
+| 32–34 | has CLL, MaxCLL, MaxFALL | coded side data |
+| 35–43 | has DV, version major, minor, profile, level, rpu, el, bl, compat id | `AV_PKT_DATA_DOVI_CONF` (only when present) |
+
+Expected differences (FFmpeg conventions; counted in `expected=`, not logged): bit depth when FFmpeg
+has no pix_fmt and `bits_per_raw_sample` is 0 (set for H.264 only); VP9 level (FFmpeg -99); frame rate
+25/1 of raw elementary streams (FFmpeg's assumption); raw HEVC field order (FFmpeg unknown). FFmpeg
+also copies container HDR metadata onto frames; frame-level values are not compared at open. Not
+compared: coded size (codecpar has none), the display matrix (no slot in ABI 1; a demuxer field).
+Linux A/B of the parser against ffprobe: 56 files, 1135 comparisons, no unexplained difference.
+Console untested.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
