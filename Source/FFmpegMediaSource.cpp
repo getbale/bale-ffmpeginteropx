@@ -20,6 +20,7 @@
 #include "BaleTrueHd.h"
 #include "BaleAlac.h"
 #include "BaleMpa.h"
+#include "BaleCodecPar.h"
 #include "BalePcm.h"
 #include "BaleFlac.h"
 #include "BaleOpus.h"
@@ -688,6 +689,8 @@ namespace winrt::FFmpegInteropX::implementation
             }
             else if (avStream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && !config->IsExternalSubtitleParser)
             {
+                // Bale: shadow comparison of bale_gpu's video parameter parser; changes nothing.
+                if (baleCodecPar == 1) BaleCodecPar::Shadow(avFormatCtx, avStream, index);
                 stream = CreateVideoStream(avStream, index);
                 // Bale: a refused default video stream fails the open, so the app replans.
                 if (!stream && baleVideoRefused)
@@ -3016,6 +3019,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_pcm_decoder") { target = &balePcmDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvd_decoder") { target = &baleSubDvdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvb_decoder") { target = &baleSubDvbDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_codecpar") { target = &baleCodecPar; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
