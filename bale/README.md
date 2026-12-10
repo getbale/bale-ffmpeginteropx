@@ -1069,7 +1069,7 @@ Logs `Bale audio: FLAC stream N decoded by bale_gpu (C ch B bit)`, or, when the 
 the ABI is not 1 or `create` fails, `Bale audio: FLAC stream N: bale_gpu decoder unavailable
 (reason), FFmpeg decodes` and FFmpeg decodes as before. Linux A/B (claxon 0.4.3 fed packet by packet):
 bit-exact against FFmpeg on stereo, 5.1 and 7.1, 16 and 24 bit, 44.1/48/96 kHz; 1.3-6.7 ms CPU per
-audio second against 1.8-5.8 for the FFmpeg CLI. Console untested.
+audio second against 1.8-5.8 for the FFmpeg CLI. Console (bale.110): a 24-bit stereo track decoded by bale_gpu; start, seek and FLAC <-> TrueHD feed switches without stalls or missed frames; not yet checked by ear.
 
 ## Opus decoder in bale_gpu
 
@@ -1097,7 +1097,7 @@ bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not
 `create failed`) and FFmpeg decodes as before. Linux A/B: opus-pure passes all 24 RFC 8251 test
 vectors; SILK bit-exact with libopus, CELT 62-68 dB from libopus (like FFmpeg's own decoder). CPU
 per audio second 2.8 / 12.0 / 0.65 / 2.6 ms (stereo CELT, 7.1, mono SILK, stereo hybrid) against
-3.6 / 12.9 / 1.7 / 4.2 ms for libopus via the FFmpeg CLI. Console untested.
+3.6 / 12.9 / 1.7 / 4.2 ms for libopus via the FFmpeg CLI. Console (bale.112): 5.1 family 1 and 2.0 decoded by bale_gpu; seek gives the same audio sample counts as FFmpeg (no pre-skip offset); Opus <-> Opus feed switches without stalls; less process CPU than FFmpeg (0.103 vs 0.130 cores, one reading each); channel order and lip sync not yet checked by ear.
 
 ## Vorbis decoder in bale_gpu
 
@@ -1126,7 +1126,7 @@ Logs `Bale audio: Vorbis stream N decoded by bale_gpu (C ch R Hz)`, or `Bale aud
 bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, `extradata`,
 `create failed`) and FFmpeg decodes as before. Linux A/B (lewton 0.10.2 with header limits patched;
 libvorbis streams, mono to 7.1, 22.05-96 kHz, q0-q10): ~131 dB SNR vs FFmpeg's decoder, same total
-sample count; about 3x FFmpeg's decode time, under 1% of a core for 5.1. Console untested.
+sample count; about 3x FFmpeg's decode time, under 1% of a core for 5.1. Console (bale.113/114): libvorbis 5.1 and stereo in Matroska and four WebM files from other encoders decoded by bale_gpu; 0 stalls, 0 missed frames; seek audio counts identical to FFmpeg after the priming fix; channel order not yet checked by ear.
 
 ## ALAC decoder in bale_gpu
 
@@ -1176,7 +1176,7 @@ the one allocation per sample the swresample path already makes; the frame is re
 Linux A/B against swresample's defaults: same rate bit-exact in 94 cases (format conversion, upmix to
 7.1, stereo downmix, mono-7.1), except that integer output clips where swresample's s16 remix wraps
 around; with a rate change a flatter passband and far lower aliasing (a 25 kHz tone: -162 dB against
--20 dB). CPU about 1-2x swresample, under 1% of a laptop core. Console untested.
+-20 dB). CPU about 1-2x swresample, under 1% of a laptop core. Console (bale.111): 44.1 kHz stereo to 48 kHz 7.1 and TrueHD/DTS/FLAC feed switches without stalls; 0.056 vs 0.045 cores with swresample (one reading each); lip sync by ear and 96 kHz sources pending.
 
 ## In-band caption packet tap
 
