@@ -20,6 +20,7 @@
 #include "BaleTrueHd.h"
 #include "BaleFlac.h"
 #include "BaleOpus.h"
+#include "BaleVorbis.h"
 #include "GpuDecoderSampleProvider.h"
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
@@ -2491,6 +2492,29 @@ namespace winrt::FFmpegInteropX::implementation
                         !opus.Available() ? opus.unavailableReason : (!hasHead ? "no OpusHead" : "create failed"));
                 }
             }
+            if (baleVorbisDecoder > 0 && avAudioCodecCtx->codec_id == AV_CODEC_ID_VORBIS)
+            {
+                // Bale: decode Vorbis in bale_gpu (bale_vorbis_* ABI 1); FFmpeg decodes when it can't.
+                auto& vorbis = BaleVorbisExports::Get();
+                const uint8_t* ident = nullptr;
+                const uint8_t* setup = nullptr;
+                size_t identSize = 0;
+                size_t setupSize = 0;
+                bool hasHeaders = BaleVorbisExports::SplitHeaders(avAudioCodecCtx->extradata, avAudioCodecCtx->extradata_size,
+                    ident, identSize, setup, setupSize);
+                void* handle = vorbis.Available() && hasHeaders ? vorbis.create(ident, identSize, setup, setupSize) : nullptr;
+                if (handle)
+                {
+                    uncompressed = new BaleVorbisAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, vorbis, handle);
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: Vorbis stream %d decoded by bale_gpu (%d ch %d Hz)\n", index,
+                        avAudioCodecCtx->ch_layout.nb_channels, avAudioCodecCtx->sample_rate);
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: Vorbis stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index,
+                        !vorbis.Available() ? vorbis.unavailableReason : (!hasHeaders ? "extradata" : "create failed"));
+                }
+            }
             if (!uncompressed)
             {
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
@@ -2925,6 +2949,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_truehd_decoder") { target = &baleTrueHdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_flac_decoder") { target = &baleFlacDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_opus_decoder") { target = &baleOpusDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_vorbis_decoder") { target = &baleVorbisDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
