@@ -3,6 +3,7 @@
 #include "SubtitleProvider.h"
 #include "BaleSubtitleSink.h"
 #include "BaleSubDvd.h"
+#include "BaleSubDvb.h"
 #include <winrt/FFmpegInteropX.h>
 
 using namespace winrt::Windows::Graphics::Imaging;
@@ -18,7 +19,8 @@ public:
         MediaSourceConfig const& config,
         int index,
         uint64_t sinkToken = 0,
-        int subDvdDecoder = 0)
+        int subDvdDecoder = 0,
+        int subDvbDecoder = 0)
         : SubtitleProvider(reader, avFormatCtx, avCodecCtx, config, index, TimedMetadataKind::ImageSubtitle),
         baleSinkToken(sinkToken)
     {
@@ -47,6 +49,31 @@ public:
                 av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVD stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
             }
         }
+
+        // Bale: the same for DVB subtitles (bale_sub_dvb_* ABI 1). The handle reads the composition and
+        // ancillary page ids from the extradata; its canvas comes from the display definition, else 720x576.
+        if (baleSinkToken && subDvbDecoder > 0 && avCodecCtx && avCodecCtx->codec_id == AV_CODEC_ID_DVB_SUBTITLE)
+        {
+            const auto& api = BaleSubDvbExports::Get();
+            const char* reason = api.unavailableReason;
+            if (api.Available())
+            {
+                auto extradataSize = avCodecCtx->extradata && avCodecCtx->extradata_size > 0 ? static_cast<size_t>(avCodecCtx->extradata_size) : 0;
+                subDvbHandle = api.create(extradataSize ? avCodecCtx->extradata : nullptr, extradataSize);
+                if (!subDvbHandle)
+                {
+                    reason = "create failed";
+                }
+            }
+            if (subDvbHandle)
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: DVB stream %d decoded by bale_gpu\n", index);
+            }
+            else
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVB stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
+            }
+        }
     }
 
     virtual ~SubtitleProviderBitmap()
@@ -55,6 +82,11 @@ public:
         {
             BaleSubDvdExports::Get().destroy(subDvdHandle);
             subDvdHandle = nullptr;
+        }
+        if (subDvbHandle)
+        {
+            BaleSubDvbExports::Get().destroy(subDvbHandle);
+            subDvbHandle = nullptr;
         }
     }
 
@@ -174,6 +206,12 @@ public:
             BaleSubDvdExports::Get().reset(subDvdHandle);
         }
 
+        if (subDvbHandle)
+        {
+            // Drops page, region, CLUT and display-definition state; runs on every flush and seek.
+            BaleSubDvbExports::Get().reset(subDvbHandle);
+        }
+
         if (baleSinkToken && flushBuffers)
         {
             BaleSubtitleSinkExports::Get().flush(baleSinkToken);
@@ -203,6 +241,12 @@ private:
         if (subDvdHandle)
         {
             PushDvdToBaleSink(packet);
+            return;
+        }
+
+        if (subDvbHandle)
+        {
+            PushDvbToBaleSink(packet);
             return;
         }
 
@@ -296,6 +340,48 @@ private:
         event.video_h = videoHeight;
         event.rects = dvd.count > 0 ? dvd.rects : nullptr;
         event.count = dvd.rects ? dvd.count : 0;
+
+        BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
+    }
+
+    // Same timing and push as the avcodec path, which for DVB gets start 0 and end page_time_out * 1000
+    // from FFmpeg's dvbsub: end 0 (no time-out) takes the packet duration, else the event stays until the
+    // next one. An event with no rects is pushed as a clear, as the avcodec path pushes an empty subtitle.
+    void PushDvbToBaleSink(AVPacket* packet)
+    {
+        const auto& api = BaleSubDvbExports::Get();
+        BaleSubDvbEvent dvb{};
+        auto result = api.decode(subDvbHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &dvb);
+        if (result != BALE_SUB_DVB_EVENT)
+        {
+            if (result < 0 && subDvbErrors++ < 5)
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVB packet dropped by bale_gpu (%d)\n", result);
+            }
+            return;
+        }
+
+        auto positionMs = ConvertPosition(packet->pts).count() / 10000;
+        BaleSubBitmapEvent event{};
+        event.start_ms = positionMs + dvb.start_ms;
+        if (dvb.end_ms != UINT32_MAX && dvb.end_ms > dvb.start_ms)
+        {
+            event.end_ms = positionMs + dvb.end_ms;
+        }
+        else if (dvb.end_ms == 0 && packet->duration > 0)
+        {
+            event.end_ms = event.start_ms + ConvertDuration(packet->duration).count() / 10000;
+        }
+        else
+        {
+            event.end_ms = -1;
+        }
+        event.canvas_w = dvb.canvas_w;
+        event.canvas_h = dvb.canvas_h;
+        event.video_w = videoWidth;
+        event.video_h = videoHeight;
+        event.rects = dvb.count > 0 ? dvb.rects : nullptr;
+        event.count = dvb.rects ? dvb.count : 0;
 
         BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
     }
@@ -499,6 +585,8 @@ private:
     uint64_t baleSinkToken = 0;
     void* subDvdHandle = nullptr;
     unsigned subDvdErrors = 0;
+    void* subDvbHandle = nullptr;
+    unsigned subDvbErrors = 0;
     int videoWidth = 0;
     int videoHeight = 0;
     double videoAspectRatio = 0.0;
