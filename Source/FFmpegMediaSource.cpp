@@ -3632,7 +3632,7 @@ namespace winrt::FFmpegInteropX::implementation
         try
         {
             bool audioSwitch = currentAudioStream && IsAudioOutput(args.Request().OldStreamDescriptor());
-            int64_t tapSwitchAt = audioSwitch ? currentAudioStream->LastSampleTimestamp.count() : 0;
+            int64_t tapSwitchAt = audioSwitch && currentAudioStream->LastSampleTimestamp.count() > 0 ? currentAudioStream->LastSampleTimestamp.count() : BALE_AUDIO_TAP_PTS_NONE;
             m_pReader->Stop();
             m_pReader->Flush();
 
@@ -3675,8 +3675,8 @@ namespace winrt::FFmpegInteropX::implementation
             if (audioSwitch && currentAudioStream)
             {
                 // Bale (audio tap): the position the new track starts from is not known yet; the old
-                // track's last sample handed over is the closest (0 when none was).
-                BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_TRACK_SWITCH, tapSwitchAt, currentAudioStream->StreamIndex());
+                // track's last sample handed over is the closest (none when no sample was).
+                BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_SWITCH, tapSwitchAt, currentAudioStream->StreamIndex());
             }
             isFirstSeekAfterStreamSwitch = config->General().FastSeekSmartStreamSwitching();
             baleSwitchAudioPending = true;
@@ -4104,7 +4104,7 @@ namespace winrt::FFmpegInteropX::implementation
         next->EnableStream();
         currentAudioStream = next;
         currentAudioStreamInfo = next->AudioInfo();
-        BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_TRACK_SWITCH, continueAt.count(), index);
+        BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_SWITCH, continueAt.count(), index);
         av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (buffered packets=%zu, dropped=%zu, reads=%zu, ms=%.1f)\n",
             ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped, reads,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());

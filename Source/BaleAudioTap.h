@@ -60,23 +60,21 @@ struct BaleAudioTapExports
     static bool Armed()
     {
         auto& api = Get();
-        return api.Available() && api.armed(BALE_AUDIO_TAP_POINT_PRE) != 0;
+        return api.Available() && api.armed(BALE_AUDIO_TAP_PRE) != 0;
     }
 
     static void Write(const float* pcm, uint32_t frames, uint32_t channels, uint32_t sampleRate, uint64_t channelMask, int64_t pts100ns, uint32_t streamIndex)
     {
         auto& api = Get();
         if (!api.Available()) return;
-        if (api.write(BALE_AUDIO_TAP_POINT_PRE, pcm, frames, channels, sampleRate, channelMask, pts100ns, streamIndex) != 0)
-            WarnOnce();
+        Check(api.write(BALE_AUDIO_TAP_PRE, pcm, frames, channels, sampleRate, channelMask, pts100ns, streamIndex));
     }
 
     // Sends an event when the PRE point is armed.
     static void Event(uint32_t kind, int64_t pts100ns, int streamIndex)
     {
         if (!Armed()) return;
-        if (Get().event(BALE_AUDIO_TAP_POINT_PRE, kind, pts100ns, static_cast<uint32_t>(streamIndex < 0 ? 0 : streamIndex)) != 0)
-            WarnOnce();
+        Check(Get().event(BALE_AUDIO_TAP_PRE, kind, pts100ns, StreamId(streamIndex)));
     }
 
     // Converts packed PCM (as handed to Media Foundation) to interleaved float in scratch and writes it.
@@ -122,10 +120,24 @@ struct BaleAudioTapExports
             return;
         }
         Write(out, static_cast<uint32_t>(frames), static_cast<uint32_t>(channels), static_cast<uint32_t>(sampleRate),
-            channelMask, pts100ns, static_cast<uint32_t>(streamIndex < 0 ? 0 : streamIndex));
+            channelMask, pts100ns, StreamId(streamIndex));
     }
 
 private:
+    static uint32_t StreamId(int streamIndex)
+    {
+        return streamIndex < 0 ? BALE_AUDIO_TAP_STREAM_UNKNOWN : static_cast<uint32_t>(streamIndex);
+    }
+
+    // A capture that ended (full, disarmed between armed() and the call, or a new format, which the
+    // tap logs itself) is normal; anything else is reported once.
+    static void Check(int32_t result)
+    {
+        if (result != 0 && result != BALE_AUDIO_TAP_E_NOT_ARMED && result != BALE_AUDIO_TAP_E_FULL &&
+            result != BALE_AUDIO_TAP_E_FORMAT)
+            WarnOnce();
+    }
+
     static void WarnOnce()
     {
         static std::atomic<bool> warned{ false };

@@ -1190,7 +1190,7 @@ int32_t  bale_cc_flush(uint64_t token);
 
 ## Audio tap (debug)
 
-When Bale's `bale_gpu.dll` exports `bale_audio_tap_*` (ABI 1, `Source/bale_audio_tap.h`, mirrored from
+When Bale's `bale_gpu.dll` exports `bale_audio_tap_*` (ABI 1, `Source/bale_audio_tap.h`, copied unchanged from
 Bale) and arms point 1 (PRE), every PCM audio sample the wrapper hands to Media Foundation is copied
 to bale_gpu: the exact samples and timestamp Media Foundation gets, converted to interleaved float for
 the copy only (S16 /32768, S32 /2^31, U8 (x-128)/128, float as is), with channels, rate, channel mask
