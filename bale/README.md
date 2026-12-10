@@ -1178,6 +1178,28 @@ Linux A/B against swresample's defaults: same rate bit-exact in 94 cases (format
 around; with a rate change a flatter passband and far lower aliasing (a 25 kHz tone: -162 dB against
 -20 dB). CPU about 1-2x swresample, under 1% of a laptop core. Console (bale.111): 44.1 kHz stereo to 48 kHz 7.1 and TrueHD/DTS/FLAC feed switches without stalls; 0.056 vs 0.045 cores with swresample (one reading each); lip sync by ear and 96 kHz sources pending.
 
+## DVD subtitle decoder in bale_gpu
+
+`bale_sub_dvd_decoder=1` (0..1, unset/0 = FFmpeg's `dvdsub` decoder, as upstream) decodes DVD
+subtitles (VobSub, `AV_CODEC_ID_DVD_SUBTITLE`) with `bale_sub_dvd_*` ABI 1 in Bale's `bale_gpu.dll`
+(Bale's own Rust decoder; contract in `Source/bale_sub_dvd.h`, loader in `Source/BaleSubDvd.h`). It
+applies only to the stream that feeds Bale's bitmap subtitle sink (`bale_subtitle_sink` with
+`bale_subtitle_stream`); the ImageCue path always stays on avcodec. It replaces only the decode step
+in `SubtitleProviderBitmap`: the handle is created from the codec extradata (the .idx header) and the
+codec context's width/height, each packet goes to `bale_sub_dvd_decode`, and an event is pushed with
+the same timing rules as the avcodec path (start = packet pts + start; end = pts + end, or the packet
+duration when there is no stop command, else open-ended). The canvas is the decoder's (the header's
+`size:` line, else the codec size); rects go to the sink unchanged and are pushed before the next
+decode. `E_DATA`/`E_SIZE` packets are dropped (first 5 logged). Every flush and seek calls
+`bale_sub_dvd_reset` to drop a partly assembled SPU. The avcodec context stays open. `forced` is not
+used (the avcodec path ignores `AV_SUBTITLE_FLAG_FORCED` too).
+
+Logs `Bale subtitles: DVD stream N decoded by bale_gpu`, or `Bale subtitles: DVD stream N bale_gpu
+decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, `create failed`) and
+FFmpeg decodes as before. Linux A/B: identical to FFmpeg 7.1 on all 289 packets of 9 fixtures (a real
+DVD rip and hand-built SPUs covering forced, delayed, faded, recoloured, partly transparent and empty
+subtitles); 0 panics over 500k mutated packets and CodecPrivate strings. Console untested.
+
 ## In-band caption packet tap
 
 `bale_cc_sink=<token>` (decimal, 1..999999999; unset = off) hands every compressed packet of a
