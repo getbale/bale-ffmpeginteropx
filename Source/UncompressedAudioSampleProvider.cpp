@@ -230,6 +230,20 @@ HRESULT UncompressedAudioSampleProvider::UpdateResampler()
     // The layout the remap reads the input as; it differs from inChannelLayout only in its labels.
     AVChannelLayout remapInLayout{};
     av_channel_layout_copy(&remapInLayout, &inChannelLayout);
+    if (remapInLayout.order == AV_CHANNEL_ORDER_UNSPEC && remapInLayout.nb_channels > 0)
+    {
+        // A count without positions (e.g. Matroska PCM): read it as the default layout the output side
+        // uses (GetDefaultChannelLayout: 5.1 with side surrounds for 6), not swresample's own default
+        // for the count, which for 6 channels is 5.1 with back surrounds.
+        int channels = remapInLayout.nb_channels;
+        av_channel_layout_uninit(&remapInLayout);
+        av_channel_layout_from_mask(&remapInLayout, AvCodecContextHelpers::GetDefaultChannelLayout(channels));
+        if (remapInLayout.nb_channels != channels)
+        {
+            av_channel_layout_uninit(&remapInLayout);
+            av_channel_layout_copy(&remapInLayout, &inChannelLayout);
+        }
+    }
     if (UniformPcm > 0 && !m_config.Audio().DownmixAudioStreamsToStereo())
     {
         RelabelBackSurroundsAsSide(remapInLayout);
