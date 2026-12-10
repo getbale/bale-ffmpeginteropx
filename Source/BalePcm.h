@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "UncompressedAudioSampleProvider.h"
+#include "BaleSkipSamples.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -181,6 +182,7 @@ public:
             if (!firstPacketPos)
                 firstPacketPos = avPacket->pos;
 
+            skip.OnPacket(avPacket);
             BalePcmBlock block{};
             int32_t result = BALE_PCM_E_ARG;
             if (avPacket->data && avPacket->size > 0)
@@ -221,7 +223,13 @@ public:
                 hr = E_FAIL;
                 break;
             }
-            hr = FillFrame(*avFrame, block, pts);
+            int64_t keepOffset = 0;
+            int64_t keepCount = 0;
+            if (!skip.Trim(block.frames, keepOffset, keepCount))
+            {
+                continue;
+            }
+            hr = FillFrame(*avFrame, block, static_cast<int>(keepOffset), static_cast<int>(keepCount), pts);
             if (SUCCEEDED(hr))
             {
                 framePts = (*avFrame)->pts;
@@ -236,10 +244,11 @@ public:
     {
         UncompressedAudioSampleProvider::Flush(flushBuffers);
         api.reset(pcmHandle);
+        skip.Reset();
     }
 
 private:
-    HRESULT FillFrame(AVFrame* frame, const BalePcmBlock& block, int64_t packetPts)
+    HRESULT FillFrame(AVFrame* frame, const BalePcmBlock& block, int offset, int samples, int64_t packetPts)
     {
         AVSampleFormat format;
         int bytesPerSample;
@@ -262,7 +271,7 @@ private:
         av_frame_unref(frame);
         frame->format = format;
         frame->sample_rate = sampleRate;
-        frame->nb_samples = static_cast<int>(block.frames);
+        frame->nb_samples = samples;
         if (av_popcount64(block.channel_mask) != static_cast<int>(block.channels) ||
             av_channel_layout_from_mask(&frame->ch_layout, block.channel_mask) < 0)
         {
@@ -274,7 +283,8 @@ private:
             return E_OUTOFMEMORY;
         }
         // The one copy: the block is interleaved in FFmpeg's format and valid only until the next call.
-        memcpy(frame->data[0], block.data, block.bytes);
+        size_t frameBytes = static_cast<size_t>(block.channels) * bytesPerSample;
+        memcpy(frame->data[0], static_cast<const uint8_t*>(block.data) + static_cast<size_t>(offset) * frameBytes, static_cast<size_t>(samples) * frameBytes);
 
         // Each block takes its packet's pts, as FFmpeg's pcm decoders do (one frame per packet, the
         // packet's timestamp), DVD carry included: the carry is under one sample group, so the clock it
@@ -283,6 +293,9 @@ private:
         // only when a packet has no pts.
         AVRational sampleBase{ 1, sampleRate };
         int64_t pts = packetPts != AV_NOPTS_VALUE ? packetPts : nextFramePts;
+        // As decode.c: a frame trimmed at its start moves later by the trimmed samples.
+        if (offset > 0)
+            pts += av_rescale_q(offset, sampleBase, m_pAvStream->time_base);
         frame->pts = pts;
         frame->best_effort_timestamp = pts;
         frame->duration = av_rescale_q(frame->nb_samples, sampleBase, m_pAvStream->time_base);
@@ -292,6 +305,7 @@ private:
 
     const BalePcmExports& api;
     void* pcmHandle = nullptr;
+    BaleSkipSamples skip;
     int64_t nextFramePts = 0;
     unsigned dataErrors = 0;
     unsigned formatErrors = 0;

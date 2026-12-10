@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "UncompressedAudioSampleProvider.h"
+#include "BaleSkipSamples.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -120,6 +121,7 @@ public:
             if (!firstPacketPos)
                 firstPacketPos = avPacket->pos;
 
+            skip.OnPacket(avPacket);
             BaleFlacBlock block{};
             auto result = api.decode(flacHandle, avPacket->data, static_cast<size_t>(avPacket->size), &block);
             // GetNextPacket's pts falls back to the dts after a seek and to the previous packet's end,
@@ -151,7 +153,13 @@ public:
                 hr = E_FAIL;
                 break;
             }
-            hr = FillFrame(*avFrame, block, packetPts);
+            int64_t keepOffset = 0;
+            int64_t keepCount = 0;
+            if (!skip.Trim(block.samples, keepOffset, keepCount))
+            {
+                continue;
+            }
+            hr = FillFrame(*avFrame, block, static_cast<int>(keepOffset), static_cast<int>(keepCount), packetPts);
             if (SUCCEEDED(hr))
             {
                 framePts = (*avFrame)->pts;
@@ -162,8 +170,14 @@ public:
         return hr;
     }
 
+    void Flush(bool flushBuffers) override
+    {
+        UncompressedAudioSampleProvider::Flush(flushBuffers);
+        skip.Reset();
+    }
+
 private:
-    HRESULT FillFrame(AVFrame* frame, const BaleFlacBlock& block, int64_t packetPts)
+    HRESULT FillFrame(AVFrame* frame, const BaleFlacBlock& block, int offset, int samples, int64_t packetPts)
     {
         if (!block.pcm || block.channels == 0 || block.samples == 0 || m_pAvCodecCtx->sample_rate <= 0)
         {
@@ -171,7 +185,6 @@ private:
         }
         av_frame_unref(frame);
         int channels = static_cast<int>(block.channels);
-        int samples = static_cast<int>(block.samples);
         frame->format = outputFormat;
         frame->sample_rate = m_pAvCodecCtx->sample_rate;
         frame->nb_samples = samples;
@@ -188,7 +201,7 @@ private:
 
         // The one copy: shift each right-justified sample to the top of the output word, as FFmpeg's
         // flac decoder does. The handle's buffer is only valid until the next call on it.
-        const int32_t* src = block.pcm;
+        const int32_t* src = block.pcm + static_cast<size_t>(offset) * channels;
         bool planar = av_sample_fmt_is_planar(outputFormat) != 0;
         if (outputFormat == AV_SAMPLE_FMT_S16 || outputFormat == AV_SAMPLE_FMT_S16P)
         {
@@ -231,9 +244,12 @@ private:
             }
         }
 
-        // FLAC has no decoder delay: the frame starts at its packet's pts.
+        // FLAC has no decoder delay: the frame starts at its packet's pts, or, as decode.c, later by
+        // the samples trimmed at its start.
         AVRational sampleBase{ 1, m_pAvCodecCtx->sample_rate };
         frame->pts = packetPts != AV_NOPTS_VALUE ? packetPts : nextFramePts;
+        if (offset > 0)
+            frame->pts += av_rescale_q(offset, sampleBase, m_pAvStream->time_base);
         frame->best_effort_timestamp = frame->pts;
         frame->duration = av_rescale_q(samples, sampleBase, m_pAvStream->time_base);
         nextFramePts = frame->pts + frame->duration;
@@ -245,6 +261,7 @@ private:
     uint32_t bitsPerSample = 16;
     AVSampleFormat outputFormat = AV_SAMPLE_FMT_S16;
     bool formatErrorLogged = false;
+    BaleSkipSamples skip;
     int64_t nextFramePts = 0;
     unsigned dataErrors = 0;
 };
