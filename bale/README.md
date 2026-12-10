@@ -1413,6 +1413,55 @@ Expected difference (counted in `expected=`, not a mismatch): an MPEG-2 video tr
 passes CodecPrivate as extradata and FFmpeg has none (fields 14/15 skipped, one `expected` line).
 `codec` 0 (not in ABI 1's lists) or an unmapped value logs `not mapped` instead of a comparison.
 
+### Built context
+
+After that comparison (`result=0`), `bale_demux=1` also builds the `AVFormatContext` that `bale_demux=2` is to play
+from ([demux-design.md](demux-design.md)), compares it with libavformat's, and frees it
+(`Source/BaleDemuxContext.h`). Nothing plays from it. `ms` is the time to build it; it copies extradata and,
+with `UseEmbeddedSubtitleFonts`, the attachments (at most 32 MiB each), and no other payload.
+`bale_demux_video_params` may read ahead to a video track's first keyframe.
+
+    Bale demux: context failed stream=%d reason=%d (%d)      (then the AVERROR; bale_demux=2 would fall back)
+    Bale demux: context mismatch stream=%d field=%d ours=%lld ffmpeg=%lld
+    Bale demux: context result=%d compared=%d mismatches=%d ms=%lld
+
+Reasons: 1 no such input format in FFmpeg, 2 a bale_demux call failed, 3 audio or video codec not mapped,
+4 audio without sample rate or channels, 5 video without a size, 6 out of memory, 7 value out of range.
+
+| id | field | FFmpeg value |
+|---|---|---|
+| 60, 61 | video width, height (cover art is not compared, 60-87) | `codecpar.width`, `height` |
+| 62, 63 | profile, level (VP9: unknown, as FFmpeg) | `codecpar.profile`, `level` |
+| 64 | pixel format | `codecpar.format` |
+| 65, 66 | stream sample aspect ratio num, den (the container's) | `AVStream.sample_aspect_ratio` |
+| 67, 68 | codec sample aspect ratio num, den (only where FFmpeg has one) | `codecpar.sample_aspect_ratio` |
+| 69, 70 | average frame rate num, den | `AVStream.avg_frame_rate` |
+| 71, 72 | codec frame rate num, den (only where FFmpeg has one) | `codecpar.framerate` |
+| 73, 74, 75, 76 | colour primaries, transfer, matrix, range | `codecpar.color_*` |
+| 77 | chroma location | `codecpar.chroma_location` |
+| 78 | field order | `codecpar.field_order` |
+| 79 | reorder frames | `codecpar.video_delay` |
+| 80 | bits per raw sample (H.264 only) | `codecpar.bits_per_raw_sample` |
+| 81, 82 | bit rate, codec tag | `codecpar.bit_rate`, `codec_tag` |
+| 83 | side data present: 1 mastering display, 2 content light, 4 Dolby Vision, 8 display matrix | `codecpar.coded_side_data` |
+| 84 | mastering display, CRC-32 of the values in 0.00002 and 0.0001 cd/m2 units | same |
+| 85, 86, 87 | content light, Dolby Vision configuration, display matrix: CRC-32 | same |
+| 90, 91, 92 | sample rate, channels, channel mask (0 = no native layout) | `codecpar.sample_rate`, `ch_layout` |
+| 93 | sample format | `codecpar.format` |
+| 94, 95 | profile, frame size | `codecpar.profile`, `frame_size` |
+| 96, 97 | bits per raw sample, per coded sample | `codecpar.bits_per_*_sample` |
+| 98, 99, 100 | initial padding, trailing padding, seek preroll | `codecpar.*` |
+| 101, 102 | block align, bit rate | `codecpar.*` |
+| 110, 111 | subtitle width, height | `codecpar.width`, `height` |
+| 112, 113 | attachment size, CRC-32 (with `UseEmbeddedSubtitleFonts`, at most 32 MiB) | `codecpar.extradata` |
+| 120 | overall bit rate | `AVFormatContext.bit_rate` |
+| 121, 122, 123 | best video, audio, subtitle stream | `av_find_best_stream` |
+| 124 | end (ns) of a chapter whose end field 6 counts as expected; `stream` is the chapter | `AVChapter.end` |
+
+Expected until bale_demux exports `bale_demux_audio_params`: audio mismatches in the fields only the bitstream
+states (92, 94, 95, 96, 102, and 93 for DTS-HD MA). Ours has the container's ratio in 67/68 and 71/72 where the
+container states one; FFmpeg has the bitstream's.
+
 ### Packet comparison (bale_demux_packets)
 
 With `bale_demux=1`, `bale_demux_packets` (decimal, 0..100000, default 0 = off) also compares packets

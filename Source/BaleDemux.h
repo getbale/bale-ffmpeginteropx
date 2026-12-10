@@ -63,6 +63,7 @@ static_assert(offsetof(BaleDemuxTrack, attachment_size) == 160, "BaleDemuxTrack 
 //   18 disposition (the bits bale_demux_track states)     19 language (3 bytes packed, 0 = none/und)
 //   20 title    21 attachment file name    22 attachment MIME type (21 and 22 on attachment streams only)
 //   23 rotation (video only): the clockwise angle the wrapper sets, 0/90/180/270 (or the "rotate" tag's)
+//   30 to 46 are in BaleDemuxPackets.h, 60 and up (the built context) in BaleDemuxContext.h
 struct BaleDemuxExports
 {
     decltype(&bale_demux_abi_version) abiVersion = nullptr;
@@ -263,13 +264,14 @@ public:
     // `source` is the app's stream, used only when primary cannot be cloned. Never throws; changes nothing
     // FFmpeg uses. With `keep`, a session whose comparison ran to the end (result 0) is handed over instead
     // of closed, its read position still at the first packet (BaleDemuxPackets.h compares packets with it).
+    // readAttachments: the built context's attachments are read and compared too.
     static void Shadow(const AVFormatContext* formatCtx, IStream* primary,
         winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats,
-        std::unique_ptr<Session>* keep = nullptr) noexcept
+        std::unique_ptr<Session>* keep = nullptr, bool readAttachments = false) noexcept
     {
         try
         {
-            auto session = ShadowImpl(formatCtx, primary, source, formats);
+            auto session = ShadowImpl(formatCtx, primary, source, formats, readAttachments);
             if (keep) *keep = std::move(session);
         }
         catch (winrt::hresult_error const& error)
@@ -288,7 +290,12 @@ public:
     }
 
 private:
+    friend class BaleDemuxContext;
     friend class BaleDemuxPackets;
+
+    // Builds the context bale_demux=2 is to play from and compares it with formatCtx. Defined in
+    // BaleDemuxContext.h, which the file that calls Shadow must include.
+    static void ShadowContext(void* handle, const AVFormatContext* formatCtx, bool readAttachments);
 
     static int64_t ReadAt(void* opaque, uint64_t offset, uint8_t* buf, uint64_t size)
     {
@@ -396,7 +403,7 @@ private:
 
     // Returns the session when every call succeeded (result 0), else nullptr.
     static std::unique_ptr<Session> ShadowImpl(const AVFormatContext* formatCtx, IStream* primary,
-        winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats)
+        winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats, bool readAttachments)
     {
         auto& api = BaleDemuxExports::Get();
         if (!api.Available())
@@ -480,6 +487,7 @@ private:
         av_log(nullptr, AV_LOG_INFO, "Bale demux: result=%d streams=%d compared=%d mismatches=%d expected=%d open_ms=%lld read_bytes=%llu\n",
             result, streams, c.compared, c.mismatches, c.expected, openMs, static_cast<unsigned long long>(stats.read_bytes));
         if (result != BALE_DEMUX_OK) return nullptr;
+        ShadowContext(session->handle, formatCtx, readAttachments);
         session->format = probed & static_cast<uint32_t>(formats);
         return session;
     }

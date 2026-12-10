@@ -22,6 +22,7 @@
 #include "BaleMpa.h"
 #include "BaleCodecPar.h"
 #include "BaleDemux.h"
+#include "BaleDemuxContext.h"
 #include "BaleDemuxPackets.h"
 #include "BaleStackTrace.h"
 #include "BalePcm.h"
@@ -599,7 +600,7 @@ namespace winrt::FFmpegInteropX::implementation
         if (SUCCEEDED(hr) && baleDemux == 1)
         {
             BaleDemux::Shadow(avFormatCtx, fileStreamData.get(), baleDemuxSource, baleDemuxFormats,
-                baleDemuxPackets > 0 ? &baleDemuxSession : nullptr);
+                baleDemuxPackets > 0 ? &baleDemuxSession : nullptr, config->Subtitles().UseEmbeddedSubtitleFonts());
         }
         else if (SUCCEEDED(hr) && baleDemux == 2)
         {

@@ -33,6 +33,8 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleCodecPar.h
              Source/bale_demux.h (copied from Bale)
              Source/BaleDemux.h
+             Source/BaleDemuxContext.h
+             Source/BaleDemuxPackets.h
              Source/BaleMpa.h
              Source/bale_mpa.h (copied from Bale)
              Source/BalePcm.h
