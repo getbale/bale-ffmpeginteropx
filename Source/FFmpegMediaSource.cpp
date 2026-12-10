@@ -18,6 +18,7 @@
 #include "BaleThreadBoost.h"
 #include "BaleToneMap.h"
 #include "BaleTrueHd.h"
+#include "BaleAlac.h"
 #include "BaleFlac.h"
 #include "BaleOpus.h"
 #include "BaleVorbis.h"
@@ -2516,6 +2517,25 @@ namespace winrt::FFmpegInteropX::implementation
                         !vorbis.Available() ? vorbis.unavailableReason : (!hasHeaders ? "extradata" : "create failed"));
                 }
             }
+            if (baleAlacDecoder > 0 && avAudioCodecCtx->codec_id == AV_CODEC_ID_ALAC)
+            {
+                // Bale: decode ALAC in bale_gpu (bale_alac_* ABI 1); FFmpeg decodes when it can't.
+                auto& alac = BaleAlacExports::Get();
+                const uint8_t* alacConfig = nullptr;
+                bool hasConfig = BaleAlacExports::FindConfig(avAudioCodecCtx->extradata, avAudioCodecCtx->extradata_size, alacConfig);
+                void* handle = alac.Available() && hasConfig ? alac.create(alacConfig, BALE_ALAC_CONFIG_SIZE) : nullptr;
+                if (handle)
+                {
+                    uncompressed = new BaleAlacAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, alac, handle);
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: ALAC stream %d decoded by bale_gpu (%d ch %d bit %d Hz)\n", index,
+                        avAudioCodecCtx->ch_layout.nb_channels, static_cast<int>(alacConfig[5]), avAudioCodecCtx->sample_rate);
+                }
+                else
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: ALAC stream %d: bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index,
+                        !alac.Available() ? alac.unavailableReason : (!hasConfig ? "extradata" : "create failed"));
+                }
+            }
             if (!uncompressed)
             {
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
@@ -2951,6 +2971,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_flac_decoder") { target = &baleFlacDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_opus_decoder") { target = &baleOpusDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_vorbis_decoder") { target = &baleVorbisDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_alac_decoder") { target = &baleAlacDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.
