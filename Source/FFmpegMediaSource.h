@@ -260,6 +260,8 @@ namespace winrt::FFmpegInteropX::implementation
         void OnSampleRequested(MediaStreamSource const& sender, MediaStreamSourceSampleRequestedEventArgs const& args);
         void CheckVideoDeviceChanged(MediaStreamSource const& mss);
         void OnSwitchStreamsRequested(MediaStreamSource  const& sender, MediaStreamSourceSwitchStreamsRequestedEventArgs  const& args);
+        void OnPaused(MediaStreamSource const& sender, IInspectable const& args);
+        void BaleTraceSample(bool audio, MediaStreamSample const& sample);
         void OnAudioTracksChanged(MediaPlaybackItem  const& sender, IVectorChangedEventArgs  const& args);
         void OnPresentationModeChanged(MediaPlaybackTimedMetadataTrackList  const& sender, TimedMetadataPresentationModeChangedEventArgs  const& args);
         void InitializePlaybackItem(MediaPlaybackItem  const& playbackitem);
@@ -310,6 +312,7 @@ namespace winrt::FFmpegInteropX::implementation
         winrt::event_token sampleRequestedToken{};
         winrt::event_token switchStreamRequestedToken{};
         winrt::event_token closeToken{};
+        winrt::event_token pausedToken{};
 
         winrt::weak_ref<MediaPlaybackItem> playbackItemWeak = { nullptr };
         IVector<FFmpegInteropX::AudioStreamInfo> audioStrInfos = { nullptr };
@@ -390,6 +393,12 @@ namespace winrt::FFmpegInteropX::implementation
         // every stream switch (0 = off, at most 64).
         int baleDebugStartStack = 0;
         int baleDebugStartsLogged = 0;
+        // Bale diagnostics: sample requests traced since the last logged Starting (first 3 per kind),
+        // and requests for a stream that is not the current output (null returned).
+        bool baleTraceActive = false;
+        int baleTraceAudio = 0;
+        int baleTraceVideo = 0;
+        int baleNotCurrentRequests = 0;
         // Bale diagnostics: samples handed to Media Foundation since the last Starting, per stream.
         int startVideoSamples = 0;
         int startAudioSamples = 0;

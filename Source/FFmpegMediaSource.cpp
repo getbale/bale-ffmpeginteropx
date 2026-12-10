@@ -932,6 +932,10 @@ namespace winrt::FFmpegInteropX::implementation
         startingRequestedToken = mss.Starting({ get_weak(), &FFmpegMediaSource::OnStarting });
         sampleRequestedToken = mss.SampleRequested({ get_weak(), &FFmpegMediaSource::OnSampleRequested });
         switchStreamRequestedToken = mss.SwitchStreamsRequested({ get_weak(), &FFmpegMediaSource::OnSwitchStreamsRequested });
+        if (baleDebugStartStack > 0)
+        {
+            pausedToken = mss.Paused({ get_weak(), &FFmpegMediaSource::OnPaused });
+        }
 
 
 
@@ -2304,6 +2308,7 @@ namespace winrt::FFmpegInteropX::implementation
             mss.SampleRequested(sampleRequestedToken);
             mss.SwitchStreamsRequested(switchStreamRequestedToken);
             mss.Closed(closeToken);
+            if (pausedToken) mss.Paused(pausedToken);
             mssWeak = nullptr;
         }
 
@@ -3366,10 +3371,14 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: a GPU decoder waiting for an output image (e.g. while paused) may hold `mutex` on the
         // sample thread; end that wait first. The streams resume below.
         CancelGpuDecoderWaits();
-        if (baleDebugStartStack > 0 && baleDebugStartsLogged < baleDebugStartStack)
+        if (baleDebugStartStack > 0)
         {
-            // Bale diagnostics: which Media Foundation component drives this Start (e.g. a restart loop).
-            BaleStackTrace::Log("starting", ++baleDebugStartsLogged);
+            // Bale diagnostics: which Media Foundation component drives this Start (e.g. a restart loop),
+            // then the first sample requests that follow it.
+            baleTraceActive = baleDebugStartsLogged < baleDebugStartStack;
+            if (baleTraceActive) BaleStackTrace::Log("starting", ++baleDebugStartsLogged);
+            baleTraceAudio = 0;
+            baleTraceVideo = 0;
         }
         std::lock_guard lock(mutex);
         if (isClosed)
@@ -3502,6 +3511,7 @@ namespace winrt::FFmpegInteropX::implementation
                 CheckExtendDuration(sample);
                 if (baleSwitchAudioPending) BaleLogFirstSampleAfterSwitch(true, sample);
                 BaleCountStartSample(true, sample);
+                if (baleTraceActive) BaleTraceSample(true, sample);
                 args.Request().Sample(sample);
             }
             else if (currentVideoStream && args.Request().StreamDescriptor() == currentVideoStream->StreamDescriptor())
@@ -3519,6 +3529,7 @@ namespace winrt::FFmpegInteropX::implementation
                 CheckExtendDuration(sample);
                 if (baleSwitchVideoPending) BaleLogFirstSampleAfterSwitch(false, sample);
                 BaleCountStartSample(false, sample);
+                if (baleTraceActive) BaleTraceSample(false, sample);
                 args.Request().Sample(sample);
                 // Count actual MSS handoffs, not samples merely prepared by decode-ahead.
                 if (baleD3d11Upload > 0 && uploadSamplesIssued < 3 && sample)
@@ -3540,6 +3551,20 @@ namespace winrt::FFmpegInteropX::implementation
             }
             else
             {
+                // Bale diagnostics: a request for a stream that is not the current output ends that
+                // stream (null sample). Which kind it was, and whether it is one of our audio streams.
+                if (baleNotCurrentRequests < 5)
+                {
+                    baleNotCurrentRequests++;
+                    auto descriptor = args.Request().StreamDescriptor();
+                    int audioIndex = -1;
+                    for (auto& stream : audioStreams)
+                    {
+                        if (stream->StreamDescriptor() == descriptor) audioIndex = stream->StreamIndex();
+                    }
+                    av_log(nullptr, AV_LOG_INFO, "Bale trace: request for a stream that is not current (null returned): audio=%d stream=%d feed=%d start=%d\n",
+                        descriptor.try_as<AudioStreamDescriptor>() ? 1 : 0, audioIndex, audioOutputDescriptor ? 1 : 0, baleDebugStartsLogged);
+                }
                 args.Request().Sample(nullptr);
             }
         }
@@ -3808,6 +3833,39 @@ namespace winrt::FFmpegInteropX::implementation
 
     // Bale diagnostics: count the samples handed to Media Foundation since the last Starting, so a
     // Starting Media Foundation repeats shows how far each stream got before it.
+    // Bale diagnostics (bale_debug_start_stack): the first sample requests after a logged Starting,
+    // with the caller's stack for the first of each kind.
+    void FFmpegMediaSource::BaleTraceSample(bool audio, MediaStreamSample const& sample)
+    {
+        int& count = audio ? baleTraceAudio : baleTraceVideo;
+        if (count >= 3)
+        {
+            return;
+        }
+        if (count == 0)
+        {
+            BaleStackTrace::Log(audio ? "audio request" : "video request", baleDebugStartsLogged);
+        }
+        count++;
+        if (!sample)
+        {
+            av_log(nullptr, AV_LOG_INFO, "Bale trace: start=%d %s sample %d null\n", baleDebugStartsLogged, audio ? "audio" : "video", count);
+            return;
+        }
+        av_log(nullptr, AV_LOG_INFO, "Bale trace: start=%d %s sample %d ts=%.1f dur=%.1f disc=%d key=%d\n", baleDebugStartsLogged,
+            audio ? "audio" : "video", count, sample.Timestamp().count() / 10000.0, sample.Duration().count() / 10000.0,
+            sample.Discontinuous() ? 1 : 0, sample.KeyFrame() ? 1 : 0);
+    }
+
+    // Bale diagnostics (bale_debug_start_stack): Media Foundation paused the source.
+    void FFmpegMediaSource::OnPaused(MediaStreamSource const&, IInspectable const&)
+    {
+        if (baleDebugStartStack > 0)
+        {
+            BaleStackTrace::Log("paused", baleDebugStartsLogged);
+        }
+    }
+
     void FFmpegMediaSource::BaleCountStartSample(bool audio, const MediaStreamSample& sample)
     {
         if (!sample)

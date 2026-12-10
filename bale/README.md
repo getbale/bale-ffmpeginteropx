@@ -411,6 +411,15 @@ name is logged, never its path. It shows which Media Foundation component drives
 the Xbox, where neither symbols nor ETW are available (found while chasing a restart loop after an
 audio switch into E-AC-3). Debug only; it costs one stack walk per logged event.
 
+After each logged Starting it also logs the first three audio and video samples handed over
+(`Bale trace: start=<n> audio sample <k> ts=<ms> dur=<ms> disc=<0|1> key=<0|1>`, or `null`), with
+the caller's stack for the first of each kind (`audio request`, `video request`), and the stack of
+every `MediaStreamSource.Paused` event (`paused`). It subscribes to `Paused` only while it is set.
+
+Independent of the key, the first five sample requests for a stream that is not the current output
+are logged (`Bale trace: request for a stream that is not current (null returned): ...`): the
+wrapper answers them with a null sample, which ends that stream in Media Foundation.
+
 ## GPU AV1 decoder option (rav1g)
 
 `MediaSourceConfig.FFmpegOptions["bale_av1_decoder"]` accepts decimal strings: `"0"` =
