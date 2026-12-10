@@ -323,6 +323,16 @@ fragments beyond the existing queue limits (3.3 GB app budget, packet queues are
 5. **Licences**: Bale is AGPL-3.0-or-later like Silo; bale-gpu and bale-core say AGPL-3.0-only
    (probably to align). Keep preferring permissive crates so a spin-off stays possible.
 
+6. **Rust first** (owner, 2026-12-10): the aim is near 100% Rust. New replacements go to bale_gpu, even
+   small ones (PCM moved from a C++ draft to `bale_pcm` for this reason); the wrapper keeps thin glue.
+7. **Demuxer rollout** (research in step 5, 2026-12-10): MKV first, own reader in bale_gpu, then MP4/fMP4
+   (base: `shiguredo_mp4`, Apache-2.0). Each container runs in **shadow mode first** (`bale_demux=1`:
+   parse alongside libavformat on the console and log differences) before it takes over (`=2`).
+   Dolby Vision in MKV (BlockAdditionMapping / dvcC) is read from the start, built from the spec and
+   tested with remuxed samples. MPEG-TS/M2TS waits on a count of how many library files play directly
+   in that container. Fonts and chapters stay with Silo; FFmpeg's guessed video dts is not needed (the
+   wrapper reads dts only when a packet has no pts).
+
 ## 7. Original open questions (answered above)
 1. DTS: keep FFmpeg, have Silo transcode, or fund a Rust decoder?
 2. DVD/DVB: Rust decoders in bale_gpu, or server-extracted windows like PGS?
