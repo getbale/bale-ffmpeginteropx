@@ -20,6 +20,8 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleSubtitleSink.h
              Source/BaleThreadBoost.h
              Source/BaleToneMap.h
+             Source/BaleAudioTap.h
+             Source/bale_audio_tap.h
              Source/BaleFlac.h
              Source/bale_flac.h
              Source/BaleOpus.h

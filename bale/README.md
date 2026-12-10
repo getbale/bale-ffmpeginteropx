@@ -1188,6 +1188,34 @@ int32_t  bale_cc_flush(uint64_t token);
   cea608 test clips (H.264 in MP4, MKV and TS); it logged `tap on (codec 1 nal_length_size 4)`, and the
   packet and flush counts were as expected.
 
+## Audio tap (debug)
+
+When Bale's `bale_gpu.dll` exports `bale_audio_tap_*` (ABI 1, `Source/bale_audio_tap.h`, mirrored from
+Bale) and arms point 1 (PRE), every PCM audio sample the wrapper hands to Media Foundation is copied
+to bale_gpu: the exact samples and timestamp Media Foundation gets, converted to interleaved float for
+the copy only (S16 /32768, S32 /2^31, U8 (x-128)/128, float as is), with channels, rate, channel mask
+and the container stream index the samples were decoded from (`Source/BaleAudioTap.h`).
+
+```c
+uint32_t bale_audio_tap_abi_version(void);  /* must be 1 */
+int32_t  bale_audio_tap_armed(uint32_t point);
+int32_t  bale_audio_tap_write(uint32_t point, const float *pcm, uint32_t frames, uint32_t channels,
+                              uint32_t sample_rate, uint64_t channel_mask, int64_t pts_100ns,
+                              uint32_t stream_index);
+int32_t  bale_audio_tap_event(uint32_t point, uint32_t kind, int64_t pts_100ns, uint32_t stream_index);
+```
+
+- Where: `UncompressedAudioSampleProvider::SetSampleProperties`, called by
+  `MediaSampleProvider::GetNextSample` for every sample it returns, so the FFmpeg and Bale decoders,
+  bale_swr, UniformPcm and feed-switched tracks are covered. Compressed (passthrough) audio is not.
+- Events: 1 (discontinuity) once per seek in `OnStarting`, at the requested position; 2 (track switch)
+  in `SwitchAudioFeed` (continue position, new stream) and on a Media Foundation audio switch (old
+  track's last sample time, new stream).
+- No key: `bale_audio_tap_armed` is the switch. Off or missing exports: one call per sample, no copy,
+  no allocation. Armed: one extra copy per audio sample (debug only). Failed calls log
+  `Bale audio tap: bale_gpu rejected a tap call` once per process.
+- Carries no media identifiers (no URLs, paths or titles), only PCM, numbers and stream indexes.
+
 ## Console evidence (Xbox Series X, app mode, SDR display)
 
 Measured through Bale's debug server; full notes are in Bale's `docs/player-plan.md`.
