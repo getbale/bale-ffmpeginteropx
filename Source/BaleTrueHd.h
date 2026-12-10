@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "UncompressedAudioSampleProvider.h"
+#include "BaleSkipSamples.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -127,7 +128,18 @@ public:
                 hr = E_FAIL;
                 break;
             }
-            hr = FillFrame(*avFrame, block);
+            // Start padding from AV_PKT_DATA_SKIP_SAMPLES (an MP4 edit list that starts inside a unit)
+            // is trimmed as libavcodec does. End padding is not: blocks are pulled apart from the
+            // packets they came from, so a packet's last block is not known.
+            int64_t keepOffset = 0;
+            int64_t keepCount = 0;
+            bool keep = skip.Trim(block.samples, keepOffset, keepCount, false);
+            hr = FillFrame(*avFrame, block, static_cast<int>(keepOffset), static_cast<int>(keepCount), keep);
+            if (hr == S_FALSE)
+            {
+                hr = S_OK;
+                continue;
+            }
             if (SUCCEEDED(hr))
             {
                 framePts = (*avFrame)->pts;
@@ -149,6 +161,7 @@ public:
         {
             if (!firstPacketPos)
                 firstPacketPos = avPacket->pos;
+            skip.OnPacket(avPacket);
             auto pushResult = api.push(trueHdHandle, avPacket->data, static_cast<size_t>(avPacket->size));
             if (pushResult == BALE_TRUEHD_E_DATA)
             {
@@ -190,19 +203,28 @@ public:
         api.reset(trueHdHandle);
         needInput = true;
         hasTimeline = false;
+        skip.Reset();
     }
 
 private:
-    HRESULT FillFrame(AVFrame* frame, const BaleTrueHdBlock& block)
+    // Places the block on the timeline and fills the frame with samples [offset, offset + samples).
+    // S_FALSE when keep is false: the block is trimmed whole and only moves the timeline.
+    HRESULT FillFrame(AVFrame* frame, const BaleTrueHdBlock& block, int offset, int samples, bool keep)
     {
         if (!block.pcm || block.channels == 0 || block.samples == 0 || block.sample_rate == 0)
         {
             return E_FAIL;
         }
+        if (!keep)
+        {
+            PlaceOnTimeline(block);
+            timelineSamples += block.samples;
+            return S_FALSE;
+        }
         av_frame_unref(frame);
         frame->format = AV_SAMPLE_FMT_S32;
         frame->sample_rate = static_cast<int>(block.sample_rate);
-        frame->nb_samples = static_cast<int>(block.samples);
+        frame->nb_samples = samples;
         if (av_channel_layout_from_mask(&frame->ch_layout, block.channel_mask) < 0 ||
             frame->ch_layout.nb_channels != static_cast<int>(block.channels))
         {
@@ -214,9 +236,28 @@ private:
             return E_OUTOFMEMORY;
         }
         // The one copy: the handle's buffer is only valid until the next call on it.
-        memcpy(frame->data[0], block.pcm, static_cast<size_t>(block.samples) * block.channels * sizeof(int32_t));
+        memcpy(frame->data[0], block.pcm + static_cast<size_t>(offset) * block.channels,
+            static_cast<size_t>(samples) * block.channels * sizeof(int32_t));
 
-        // Place the block on the packet timeline: skipped units first, then the samples so far.
+        PlaceOnTimeline(block);
+        AVRational sampleBase{ 1, static_cast<int>(block.sample_rate) };
+        auto timeBase = m_pAvStream->time_base;
+        // As decode.c: a frame trimmed at its start moves later by the trimmed samples.
+        frame->pts = hasTimeline ? timelinePts + av_rescale_q(timelineSamples + offset, sampleBase, timeBase) : AV_NOPTS_VALUE;
+        frame->best_effort_timestamp = frame->pts;
+        frame->duration = av_rescale_q(samples, sampleBase, timeBase);
+        timelineSamples += block.samples;
+        if (frame->pts == AV_NOPTS_VALUE)
+        {
+            frame->pts = frame->best_effort_timestamp = nextFramePts;
+        }
+        nextFramePts = frame->pts + frame->duration;
+        return S_OK;
+    }
+
+    // Place the block on the packet timeline: skipped units first, then the samples so far.
+    void PlaceOnTimeline(const BaleTrueHdBlock& block)
+    {
         if (timelineRate != block.sample_rate && timelineRate != 0)
         {
             // Rate change mid-packet: carry the elapsed time over to the new rate.
@@ -224,19 +265,7 @@ private:
         }
         timelineRate = block.sample_rate;
         timelineSamples += static_cast<int64_t>(block.skipped_units) * block.samples_per_unit;
-        AVRational sampleBase{ 1, static_cast<int>(block.sample_rate) };
-        auto timeBase = m_pAvStream->time_base;
-        frame->pts = hasTimeline ? timelinePts + av_rescale_q(timelineSamples, sampleBase, timeBase) : AV_NOPTS_VALUE;
-        frame->best_effort_timestamp = frame->pts;
-        frame->duration = av_rescale_q(block.samples, sampleBase, timeBase);
-        timelineSamples += block.samples;
         blockSinceRebase = true;
-        if (frame->pts == AV_NOPTS_VALUE)
-        {
-            frame->pts = frame->best_effort_timestamp = nextFramePts;
-        }
-        nextFramePts = frame->pts + frame->duration;
-        return S_OK;
     }
 
     const BaleTrueHdExports& api;
@@ -247,6 +276,7 @@ private:
     int64_t timelinePts = 0;
     int64_t timelineSamples = 0;
     uint32_t timelineRate = 0;
+    BaleSkipSamples skip;
     int64_t nextFramePts = 0;
     unsigned dataErrors = 0;
 };
