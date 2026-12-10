@@ -149,7 +149,18 @@ public:
         {
             if (!firstPacketPos)
                 firstPacketPos = avPacket->pos;
-            if (api.push(trueHdHandle, avPacket->data, static_cast<size_t>(avPacket->size)) != 0)
+            auto pushResult = api.push(trueHdHandle, avPacket->data, static_cast<size_t>(avPacket->size));
+            if (pushResult == BALE_TRUEHD_E_DATA)
+            {
+                // The decoder failed internally and rebuilt itself without this packet: drop it,
+                // rebase the timeline on a later packet and keep feeding.
+                if (dataErrors++ < 5)
+                {
+                    av_log(nullptr, AV_LOG_WARNING, "Bale audio: TrueHD decoder reset after an internal failure (bale_gpu), continuing\n");
+                }
+                hasTimeline = false;
+            }
+            else if (pushResult != 0)
             {
                 DebugMessage(L"Decoder failed on the sample.\n");
                 hr = E_FAIL;
