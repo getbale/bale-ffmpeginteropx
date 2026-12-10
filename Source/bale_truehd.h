@@ -21,8 +21,9 @@ extern "C" {
 #define BALE_TRUEHD_BLOCK 1     /* *block was filled */
 #define BALE_TRUEHD_NEED_INPUT 0 /* no complete access unit left: push the next packet */
 #define BALE_TRUEHD_E_ARG (-1)   /* null handle/pointer */
-#define BALE_TRUEHD_E_DATA (-2)  /* an access unit failed to parse or decode; the decoder has already
-                                    reset to the next major sync, so keep pulling/pushing */
+#define BALE_TRUEHD_E_DATA (-2)  /* an access unit failed to parse or decode, or the decoder failed
+                                    internally; it has already reset to the next major sync, so keep
+                                    pulling/pushing */
 #define BALE_TRUEHD_E_LAYOUT (-3) /* the presentation's channel count or rate changed mid-stream; the
                                      block is still filled (see bale_truehd_pull) */
 
@@ -53,7 +54,9 @@ uint32_t bale_truehd_abi_version(void); /* returns 1 */
 void* bale_truehd_create(uint32_t max_channels);
 
 /* Appends one demuxed packet (one or more whole access units, as Matroska/MP4/raw TrueHD carry them).
-   Copies the bytes; returns 0, or BALE_TRUEHD_E_ARG. Call pull until NEED_INPUT before the next push. */
+   Copies the bytes; returns 0, BALE_TRUEHD_E_ARG, or BALE_TRUEHD_E_DATA if the decoder failed internally
+   (it has then been rebuilt with no buffered input, and output resumes at the next major sync). Call
+   pull until NEED_INPUT before the next push. */
 int32_t bale_truehd_push(void* handle, const uint8_t* data, size_t size);
 
 /* Decodes the next access unit pushed so far. Returns BLOCK, NEED_INPUT or a negative error. On
