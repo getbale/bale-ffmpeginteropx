@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "UncompressedAudioSampleProvider.h"
+#include "BaleSkipSamples.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -129,7 +130,10 @@ struct BaleMpaExports
 // from mp2float/mp1float, S16/S16P from the fixed-point decoders, FLT copied as is; mono or stereo), so
 // the resampler, UniformPcm and bale_swr apply unchanged. A packet holding several frames is split
 // with the frame header and decoded one frame per call; the first frame takes the packet's pts, the
-// rest follow on the sample clock (Layer I/II has no decoder delay). Owns the handle; Flush resets the
+// rest follow on the sample clock (Layer I/II has no decoder delay). Start and end padding from
+// AV_PKT_DATA_SKIP_SAMPLES side data (Matroska CodecDelay, MP4 edit lists) are trimmed as libavcodec
+// does, over the packet's frames as a whole: the start skip carries across frames, end padding
+// applies to the packet's last frame. Owns the handle; Flush resets the
 // filterbank and drops a partly consumed packet.
 class BaleMpaAudioSampleProvider : public UncompressedAudioSampleProvider
 {
@@ -188,6 +192,7 @@ public:
                 }
                 if (!firstPacketPos)
                     firstPacketPos = avPacket->pos;
+                skip.OnPacket(avPacket);
                 pendingPacket = avPacket;
                 pendingOffset = 0;
                 pendingPts = pts;
@@ -231,9 +236,18 @@ public:
                 break;
             }
 
+            int64_t keepOffset = 0;
+            int64_t keepCount = 0;
+            if (!skip.Trim(block.samples, keepOffset, keepCount, !HasNextFrame()))
+            {
+                // A frame trimmed whole still takes its place on the timeline, as a dropped one does.
+                SkipPendingPts();
+                continue;
+            }
+
             int64_t packetPts = pendingPts;
             pendingPts = AV_NOPTS_VALUE; // later frames of the packet follow on the sample clock
-            hr = FillFrame(*avFrame, block, packetPts);
+            hr = FillFrame(*avFrame, block, static_cast<int>(keepOffset), static_cast<int>(keepCount), packetPts);
             if (SUCCEEDED(hr))
             {
                 framePts = (*avFrame)->pts;
@@ -250,6 +264,7 @@ public:
         av_packet_free(&pendingPacket);
         pendingOffset = 0;
         api.reset(mpaHandle);
+        skip.Reset();
     }
 
 private:
@@ -287,6 +302,22 @@ private:
         return false;
     }
 
+    // Whether the pending packet holds another frame header after the current position.
+    bool HasNextFrame() const
+    {
+        if (!pendingPacket || !pendingPacket->data || pendingPacket->size <= 0)
+            return false;
+        const uint8_t* data = pendingPacket->data;
+        size_t size = static_cast<size_t>(pendingPacket->size);
+        for (size_t offset = pendingOffset; offset + 4 <= size; offset++)
+        {
+            BaleMpaFrameHeader header;
+            if (BaleMpaFrameHeader::Parse(data + offset, size - offset, header))
+                return true;
+        }
+        return false;
+    }
+
     // A dropped frame before the packet's first decoded one moves the packet's pts past it, so the
     // next decoded frame keeps its place on the timeline instead of the clock from before (a seek).
     void SkipPendingPts()
@@ -297,11 +328,11 @@ private:
         }
     }
 
-    HRESULT FillFrame(AVFrame* frame, const BaleMpaBlock& block, int64_t packetPts)
+    HRESULT FillFrame(AVFrame* frame, const BaleMpaBlock& block, int offset, int samples, int64_t packetPts)
     {
         int channels = static_cast<int>(block.channels);
-        int samples = static_cast<int>(block.samples);
-        if (!block.pcm || (channels != 1 && channels != 2) || samples <= 0 || samples > BALE_MPA_MAX_SAMPLES ||
+        if (!block.pcm || (channels != 1 && channels != 2) || block.samples == 0 || block.samples > BALE_MPA_MAX_SAMPLES ||
+            offset < 0 || samples <= 0 || static_cast<uint32_t>(offset + samples) > block.samples ||
             block.sample_rate == 0)
         {
             return E_FAIL;
@@ -322,7 +353,7 @@ private:
         }
 
         // The one copy, in the decoder's format. The handle's buffer is only valid until the next call.
-        const float* src = block.pcm;
+        const float* src = block.pcm + static_cast<size_t>(offset) * channels;
         size_t count = static_cast<size_t>(samples) * channels;
         if (outputFormat == AV_SAMPLE_FMT_FLT)
         {
@@ -355,6 +386,9 @@ private:
 
         AVRational sampleBase{ 1, static_cast<int>(block.sample_rate) };
         int64_t pts = packetPts != AV_NOPTS_VALUE ? packetPts : nextFramePts;
+        // As decode.c: a frame trimmed at its start moves later by the trimmed samples.
+        if (offset > 0)
+            pts += av_rescale_q(offset, sampleBase, m_pAvStream->time_base);
         frame->pts = pts;
         frame->best_effort_timestamp = pts;
         frame->duration = av_rescale_q(samples, sampleBase, m_pAvStream->time_base);
@@ -374,6 +408,7 @@ private:
     AVPacket* pendingPacket = nullptr;
     size_t pendingOffset = 0;
     int64_t pendingPts = AV_NOPTS_VALUE;
+    BaleSkipSamples skip;
     int64_t nextFramePts = 0;
     int frameSamples = 1152;
     unsigned dataErrors = 0;
