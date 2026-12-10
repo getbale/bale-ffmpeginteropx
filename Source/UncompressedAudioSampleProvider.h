@@ -19,6 +19,7 @@
 #pragma once
 #include <winrt/FFmpegInteropX.h>
 #include "UncompressedSampleProvider.h"
+#include <vector>
 
 
 class UncompressedAudioSampleProvider : public UncompressedSampleProvider
@@ -35,6 +36,8 @@ public:
     virtual HRESULT CreateBufferFromFrame(IBuffer* pBuffer, IDirect3DSurface* surface, AVFrame* avFrame, int64_t& framePts, int64_t& frameDuration) override;
     virtual HRESULT CreateNextSampleBuffer(IBuffer* pBuffer, int64_t& samplePts, int64_t& sampleDuration, IDirect3DSurface* surface) override;
     virtual void Flush(bool flushBuffers) override;
+    // Bale (audio tap): copies the sample handed to Media Foundation to bale_gpu when armed.
+    virtual HRESULT SetSampleProperties(winrt::Windows::Media::Core::MediaStreamSample const& sample) override;
     winrt::Windows::Media::Core::IMediaStreamDescriptor CreateStreamDescriptor() override;
     void SetMediaEncodingProperties(AVSampleFormat format, const AVChannelLayout& channelLayout, int sampleRate, winrt::Windows::Media::MediaProperties::AudioEncodingProperties& encodingProperties);
     HRESULT CheckFormatChanged(AVSampleFormat format, const AVChannelLayout& channelLayout, int sampleRate);
@@ -72,5 +75,8 @@ private:
     bool baleSwrLogged = false;
     int64_t baleSwrAnchorPts = 0;
     int64_t baleSwrEmittedFrames = 0;
+
+    // Bale (audio tap): float copy of the last tapped sample; allocated only while the tap is armed.
+    std::vector<float> baleTapScratch;
 };
 

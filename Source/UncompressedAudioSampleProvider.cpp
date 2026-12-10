@@ -25,6 +25,7 @@
 #include "AudioFilterFactory.h"
 #include "AvCodecContextHelpers.h"
 #include "BaleSwr.h"
+#include "BaleAudioTap.h"
 
 extern "C"
 {
@@ -549,4 +550,23 @@ void UncompressedAudioSampleProvider::free_resample_buffer(void* ptr)
     uint8_t** resampledData = (uint8_t**)ptr;
     av_freep(&resampledData[0]); // free actual data
     av_free(resampledData);      // free array of pointers
+}
+
+HRESULT UncompressedAudioSampleProvider::SetSampleProperties(MediaStreamSample const& sample)
+{
+    // Bale (audio tap): every PCM sample of this provider reaches Media Foundation through
+    // MediaSampleProvider::GetNextSample, which calls this just before returning it. The buffer holds
+    // packed outSampleFormat, outChannelLayout, outSampleRate (the stream's media type).
+    if (BaleAudioTapExports::Armed())
+    {
+        auto buffer = sample.Buffer();
+        if (buffer)
+        {
+            uint64_t mask = outChannelLayout.order == AV_CHANNEL_ORDER_NATIVE ? outChannelLayout.u.mask : 0;
+            if (mask == AV_CH_LAYOUT_STEREO_DOWNMIX) mask = AV_CH_LAYOUT_STEREO;
+            BaleAudioTapExports::WritePcm(buffer.data(), buffer.Length(), outSampleFormat, outChannelLayout.nb_channels,
+                outSampleRate, mask, sample.Timestamp().count(), m_streamIndex, baleTapScratch);
+        }
+    }
+    return MediaSampleProvider::SetSampleProperties(sample);
 }

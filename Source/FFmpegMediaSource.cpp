@@ -21,6 +21,7 @@
 #include "BaleFlac.h"
 #include "BaleOpus.h"
 #include "BaleVorbis.h"
+#include "BaleAudioTap.h"
 #include "GpuDecoderSampleProvider.h"
 #include "BaleRav1g.h"
 #include "D3D11DecoderPoolSize.h"
@@ -3366,6 +3367,11 @@ namespace winrt::FFmpegInteropX::implementation
 
                 TimeSpan actualPosition = request.StartPosition().Value();
                 auto hr = Seek(request.StartPosition().Value(), actualPosition, true);
+                if (currentAudioStream)
+                {
+                    // Bale (audio tap): one discontinuity per seek, at the requested position.
+                    BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_DISCONTINUITY, request.StartPosition().Value().count(), currentAudioStream->StreamIndex());
+                }
                 if (SUCCEEDED(hr))
                 {
                     request.SetActualStartPosition(actualPosition);
@@ -3626,6 +3632,7 @@ namespace winrt::FFmpegInteropX::implementation
         try
         {
             bool audioSwitch = currentAudioStream && IsAudioOutput(args.Request().OldStreamDescriptor());
+            int64_t tapSwitchAt = audioSwitch ? currentAudioStream->LastSampleTimestamp.count() : 0;
             m_pReader->Stop();
             m_pReader->Flush();
 
@@ -3665,6 +3672,12 @@ namespace winrt::FFmpegInteropX::implementation
                 }
             }
 
+            if (audioSwitch && currentAudioStream)
+            {
+                // Bale (audio tap): the position the new track starts from is not known yet; the old
+                // track's last sample handed over is the closest (0 when none was).
+                BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_TRACK_SWITCH, tapSwitchAt, currentAudioStream->StreamIndex());
+            }
             isFirstSeekAfterStreamSwitch = config->General().FastSeekSmartStreamSwitching();
             baleSwitchAudioPending = true;
             baleSwitchVideoPending = true;
@@ -4091,6 +4104,7 @@ namespace winrt::FFmpegInteropX::implementation
         next->EnableStream();
         currentAudioStream = next;
         currentAudioStreamInfo = next->AudioInfo();
+        BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_TRACK_SWITCH, continueAt.count(), index);
         av_log(nullptr, AV_LOG_INFO, "Bale switch: audio feed switched to ordinal %d (stream %d) after %lld, no Media Foundation switch (buffered packets=%zu, dropped=%zu, reads=%zu, ms=%.1f)\n",
             ordinal, index, static_cast<long long>(continueAt.count() / 10000), buffered, dropped, reads,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
