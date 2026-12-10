@@ -1391,6 +1391,8 @@ Field ids:
 | 4 | chapter count | `nb_chapters` |
 | 5 | chapter start (ns) | `AVChapter.start` rescaled |
 | 6 | chapter end (ns) | `AVChapter.end` rescaled; ours NOPTS (open end) counts as expected |
+| 7 | chapter title, CRC-32 of the UTF-8 bytes (0 = none or empty) | `AVChapter.metadata["title"]`, read with `AV_DICT_IGNORE_SUFFIX` |
+| 8 | format title, CRC-32 | `AVFormatContext.metadata["title"]` |
 | 10 | kind | `codecpar.codec_type` (attachment = `AVMEDIA_TYPE_ATTACHMENT`) |
 | 11 | codec | `codecpar.codec_id` (attachments not compared) |
 | 12, 13 | time base num, den | `AVStream.time_base` |
@@ -1400,6 +1402,12 @@ Field ids:
 | 17 | duration (stream time base) | `AVStream.duration` |
 | 18 | disposition, bits default/original/comment/forced/hearing/visual/clean effects/attached_pic | `AVStream.disposition` |
 | 19 | language, 3 bytes packed, 0 = none or `und` | `metadata["language"]` |
+| 20 | track title, CRC-32 | `metadata["title"]` |
+| 21 | attachment file name, CRC-32 (attachment streams only) | `metadata["filename"]` |
+| 22 | attachment MIME type, CRC-32 (attachment streams only) | `metadata["mimetype"]` |
+| 23 | rotation (video only): the clockwise angle the wrapper sets, ours from `BaleDemuxTrack.rotation` | the `rotate` tag, else the display matrix (rule of `MediaSampleProvider::SetCommonVideoEncodingProperties`: 90 becomes 270, -90 becomes 90, 180 stays, anything else 0) |
+
+Text fields are compared and logged as CRC-32 only; titles and file names never reach the log.
 
 Expected difference (counted in `expected=`, not a mismatch): an MPEG-2 video track where bale_demux
 passes CodecPrivate as extradata and FFmpeg has none (fields 14/15 skipped, one `expected` line).
@@ -1464,6 +1472,25 @@ stream's packet number in the window, `read_bytes` what bale_demux read from the
 | 41 | landing pts (first packet of each stream after a seek) | `AVPacket.pts` |
 | 42 | landing key flag | `AV_PKT_FLAG_KEY` |
 | 43 | stream order: bale_demux has no packet of the stream left (ours -1 at its EOF; the window closes) | stream index |
+| 44 | side data present: 1 new extradata, 2 HDR10+, 4 Matroska BlockAdditional | `AV_PKT_DATA_NEW_EXTRADATA`, `AV_PKT_DATA_DYNAMIC_HDR10_PLUS`, `AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL` |
+| 45 | total size of those entries | their sizes |
+| 46 | CRC-32 over those entries in that order (0 = none) | their bytes |
+
+Side data mapping (`BaleDemux::AddPacketSideData`, which `bale_demux=2` is to use as well). It follows
+FFmpeg 9.1's Matroska demuxer as read from its source, not copied:
+
+- New extradata becomes `AV_PKT_DATA_NEW_EXTRADATA` (bale_demux has none before MP4; FFmpeg's Matroska
+  demuxer never adds it).
+- BlockAddID 4 (ITU-T T.35): a payload starting `B5 00 3C 00 01 04` (US, Samsung, code 1, application 4) is
+  HDR10+. The rest goes through `av_dynamic_hdr_plus_from_t35`, and the `AVDynamicHDRPlus` struct becomes
+  `AV_PKT_DATA_DYNAMIC_HDR10_PLUS`. Other T.35 payloads add none of the compared types. FFmpeg drops the
+  whole packet when an HDR10+ payload does not parse; the comparison keeps ours, so it shows as mismatches.
+- Any other ID: `AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL`, the ID as 8 bytes big-endian followed by the bytes.
+
+Known limits against FFmpeg, from what ABI 1 carries: FFmpeg handles every BlockMore (a later one of the
+same type replaces the earlier), ours only the first; and outside WebM FFmpeg skips an ID other than 1 that
+has no BlockAdditionMapping in the track and replaces a mapped ID with the mapping's type, which ours
+cannot see. A difference in field 44 or 46 may be one of these.
 
 ## DVD subtitle decoder in bale_gpu
 

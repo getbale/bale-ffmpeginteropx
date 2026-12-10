@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -33,7 +34,7 @@ extern "C"
 //     while a window is open a change of that state pushes a discard marker.
 // Comparator side (one std::thread, below normal priority; the only user of the bale_demux handle; never
 // touches the AVFormatContext): pulls bale_demux packets, CRCs and frees them at once, and compares
-// pts, dts, duration, size, flags, payload CRC-32 and skip samples with FFmpeg's packet.
+// pts, dts, duration, size, flags, payload CRC-32, skip samples and side data with FFmpeg's packet.
 //
 // Bounds per window: bale_demux_packets (open) or bale_demux_seek_packets (after a seek) FFmpeg packets,
 // 64 MiB of FFmpeg payload and 64 MiB of bale_demux payload, 4096 bale_demux packets read ahead of their
@@ -55,6 +56,9 @@ extern "C"
 //   39 skip samples end   40 seek result (ours = BALE_DEMUX_E_*, ffmpeg 0; the window closes)
 //   41 landing pts and 42 landing key flag (first packet of each stream after a seek)
 //   43 stream order (bale_demux has no packet of the stream left: ours -1 at its EOF, ffmpeg = stream)
+//   44 side data present: bit 0 NEW_EXTRADATA, 1 DYNAMIC_HDR10_PLUS, 2 MATROSKA_BLOCKADDITIONAL (ours as
+//   BaleDemux::AddPacketSideData attaches it; other types ignored)   45 total size of those entries
+//   46 CRC-32 over their bytes in bit order (0 = none)
 class BaleDemuxPackets
 {
 public:
@@ -220,6 +224,13 @@ private:
         std::vector<uint8_t> discard; // Open/Seek/Discard: 1 = AVDISCARD_ALL, per stream
     };
 
+    struct SideData
+    {
+        uint32_t mask = 0; // field 44
+        uint64_t size = 0; // field 45
+        long long crc = 0; // field 46
+    };
+
     struct Ours
     {
         int64_t pts;
@@ -230,6 +241,7 @@ private:
         uint32_t skipStart;
         uint32_t skipEnd;
         long long crc;
+        SideData side;
     };
 
     struct StreamState
@@ -487,6 +499,42 @@ private:
         if (ours != ffmpeg) Mismatch(stream, field, ours, ffmpeg);
     }
 
+    static SideData ReadSideData(const AVPacket* packet)
+    {
+        static constexpr AVPacketSideDataType types[] =
+        {
+            AV_PKT_DATA_NEW_EXTRADATA,
+            AV_PKT_DATA_DYNAMIC_HDR10_PLUS,
+            AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,
+        };
+        SideData side;
+        uint32_t crc = UINT32_MAX;
+        for (unsigned i = 0; i < std::size(types); i++)
+        {
+            size_t size = 0;
+            const uint8_t* data = av_packet_get_side_data(packet, types[i], &size);
+            if (!data) continue;
+            side.mask |= 1u << i;
+            side.size += size;
+            crc = av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), crc, data, size);
+        }
+        side.crc = crc ^ UINT32_MAX;
+        return side;
+    }
+
+    // Call before the next bale_demux call (the packet's side pointers belong to the handle). Copies only the
+    // side data, when there is any. An error leaves out what could not be attached, and shows as a mismatch.
+    static SideData ReadSideData(const BaleDemuxPacket& packet)
+    {
+        if (packet.new_extradata_size == 0 && packet.block_additional_size == 0) return SideData{};
+        AVPacket* carrier = av_packet_alloc();
+        if (!carrier) return SideData{};
+        BaleDemux::AddPacketSideData(carrier, packet);
+        SideData side = ReadSideData(carrier);
+        av_packet_free(&carrier);
+        return side;
+    }
+
     // Reads the next bale_demux packet into `pending`. False when the window ended (EOF, error, limit).
     bool ReadOurs()
     {
@@ -523,7 +571,7 @@ private:
             return false;
         }
         Ours ours{ packet.pts, packet.dts, packet.duration, packet.size, packet.flags, packet.skip_samples,
-            packet.discard_padding, BaleDemux::Crc(packet.data, packet.size) };
+            packet.discard_padding, BaleDemux::Crc(packet.data, packet.size), ReadSideData(packet) };
         if (packet.buffer) BaleDemux::Release(nullptr, packet.buffer);
         oursBytes += packet.size;
         if (packet.track < tracks && !applied[packet.track])
@@ -593,6 +641,10 @@ private:
         }
         Check(s, 38, ours.skipStart, skipStart);
         Check(s, 39, ours.skipEnd, skipEnd);
+        SideData theirSide = ReadSideData(theirs);
+        Check(s, 44, ours.side.mask, theirSide.mask);
+        Check(s, 45, static_cast<long long>(ours.side.size), static_cast<long long>(theirSide.size));
+        Check(s, 46, ours.side.crc, theirSide.crc);
         if (state.landing)
         {
             state.landing = false;

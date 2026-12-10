@@ -12,6 +12,9 @@
 extern "C"
 {
 #include <libavutil/crc.h>
+#include <libavutil/display.h>
+#include <libavutil/hdr_dynamic_metadata.h>
+#include <libavutil/intreadwrite.h>
 }
 
 // Bale's container demuxer ABI 1 (bale_demux_*), see bale_demux.h. Keep it after pch.h.
@@ -53,9 +56,13 @@ static_assert(offsetof(BaleDemuxTrack, attachment_size) == 160, "BaleDemuxTrack 
 // Field ids:
 //    1 stream count (nb_streams)    2 start_time (us)    3 duration (us)    4 chapter count
 //    5 chapter start (ns)           6 chapter end (ns; ours NOPTS = until the next one, counted expected)
+//    7 chapter title (CRC-32 of the UTF-8 bytes, 0 = none or empty; so are 8 and 20 to 22)
+//    8 format title
 //   10 kind (codec_type)           11 codec (codec_id)    12 time base num    13 time base den
 //   14 extradata size              15 extradata CRC-32    16 start_time      17 duration (stream time base)
 //   18 disposition (the bits bale_demux_track states)     19 language (3 bytes packed, 0 = none/und)
+//   20 title    21 attachment file name    22 attachment MIME type (21 and 22 on attachment streams only)
+//   23 rotation (video only): the clockwise angle the wrapper sets, 0/90/180/270 (or the "rotate" tag's)
 struct BaleDemuxExports
 {
     decltype(&bale_demux_abi_version) abiVersion = nullptr;
@@ -195,6 +202,61 @@ public:
         case BALE_DEMUX_CODEC_BIN_DATA: return AV_CODEC_ID_BIN_DATA;
         default: return AV_CODEC_ID_NONE;
         }
+    }
+
+    // Attaches the side data of a bale_demux packet to `target`, as FFmpeg's demuxer would: new extradata as
+    // AV_PKT_DATA_NEW_EXTRADATA, and Matroska BlockAdditional by its BlockAddID (FFmpeg 9.1 behaviour):
+    //   - 4 (ITU-T T.35): HDR10+ (country 0xB5, provider 0x003C, provider-oriented code 1, application 4)
+    //     becomes AV_PKT_DATA_DYNAMIC_HDR10_PLUS, an AVDynamicHDRPlus. Other T.35 payloads add nothing
+    //     (FFmpeg also knows SMPTE 2094-50 and LCEVC, which the wrapper does not read).
+    //   - any other: AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, the ID as 8 bytes big-endian, then the bytes.
+    // FFmpeg looks the ID up in the track's BlockAdditionMappings first (not in WebM): the mapping's type
+    // replaces it, and an ID other than 1 without a mapping is skipped. ABI 1 has neither the mappings nor
+    // the DocType, so block_add_id is used as it is. SKIP_SAMPLES is not attached here.
+    // Returns 0, or a negative AVERROR: out of memory, or an HDR10+ payload FFmpeg cannot parse (FFmpeg's
+    // demuxer drops such a packet). What was attached before the error stays on the packet.
+    static int AddPacketSideData(AVPacket* target, const BaleDemuxPacket& packet)
+    {
+        if (packet.new_extradata && packet.new_extradata_size > 0)
+        {
+            if (packet.new_extradata_size > static_cast<uint64_t>(INT_MAX)) return AVERROR(EINVAL);
+            auto size = static_cast<size_t>(packet.new_extradata_size);
+            uint8_t* data = av_packet_new_side_data(target, AV_PKT_DATA_NEW_EXTRADATA, size);
+            if (!data) return AVERROR(ENOMEM);
+            memcpy(data, packet.new_extradata, size);
+        }
+
+        if (!packet.block_additional || packet.block_additional_size == 0) return 0;
+        if (packet.block_additional_size > static_cast<uint64_t>(INT_MAX)) return AVERROR(EINVAL);
+        const uint8_t* block = packet.block_additional;
+        auto size = static_cast<size_t>(packet.block_additional_size);
+
+        constexpr uint64_t blockAddIdT35 = 4;
+        if (packet.block_add_id != blockAddIdT35)
+        {
+            uint8_t* data = av_packet_new_side_data(target, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, size + 8);
+            if (!data) return AVERROR(ENOMEM);
+            AV_WB64(data, packet.block_add_id);
+            memcpy(data + 8, block, size);
+            return 0;
+        }
+
+        static constexpr uint8_t hdr10PlusHeader[] = { 0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04 };
+        if (size < sizeof(hdr10PlusHeader) || memcmp(block, hdr10PlusHeader, sizeof(hdr10PlusHeader)) != 0) return 0;
+        size_t hdrSize = 0;
+        AVDynamicHDRPlus* hdr = av_dynamic_hdr_plus_alloc(&hdrSize);
+        if (!hdr) return AVERROR(ENOMEM);
+        int result = av_dynamic_hdr_plus_from_t35(hdr, block + sizeof(hdr10PlusHeader), size - sizeof(hdr10PlusHeader));
+        if (result >= 0)
+        {
+            result = av_packet_add_side_data(target, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, reinterpret_cast<uint8_t*>(hdr), hdrSize);
+        }
+        if (result < 0)
+        {
+            av_free(hdr);
+            return result;
+        }
+        return 0;
     }
 
     // Opens bale_demux on a second view of `primary` (the IStream FFmpeg reads), compares and closes it.
@@ -428,6 +490,7 @@ private:
         c.Check(-1, 2, format.start_time, formatCtx->start_time);
         c.Check(-1, 3, format.duration, formatCtx->duration);
         c.Check(-1, 4, format.nb_chapters, formatCtx->nb_chapters);
+        c.Check(-1, 8, TextCrc(format.title), TagCrc(formatCtx->metadata, "title"));
         unsigned count = (std::min)(format.nb_chapters, formatCtx->nb_chapters);
         const AVRational ns = { 1, 1000000000 };
         for (unsigned i = 0; i < count; i++)
@@ -441,6 +504,7 @@ private:
             c.CheckChapter(static_cast<int>(i), 5, chapter.start_ns, start);
             // FFmpeg fills an open end from the next chapter or the duration; ours leaves it NOPTS.
             c.CheckChapter(static_cast<int>(i), 6, chapter.end_ns, end, chapter.end_ns == BALE_DEMUX_NOPTS);
+            c.CheckChapter(static_cast<int>(i), 7, TextCrc(chapter.title), TagCrc(theirs->metadata, "title", AV_DICT_IGNORE_SUFFIX));
         }
     }
 
@@ -448,6 +512,37 @@ private:
     {
         if (!data || size == 0) return 0;
         return av_crc(av_crc_get_table(AV_CRC_32_IEEE_LE), UINT32_MAX, data, static_cast<size_t>(size)) ^ UINT32_MAX;
+    }
+
+    static long long TextCrc(const char* text)
+    {
+        return text ? Crc(reinterpret_cast<const uint8_t*>(text), strlen(text)) : 0;
+    }
+
+    static long long TagCrc(const AVDictionary* metadata, const char* key, int flags = 0)
+    {
+        const AVDictionaryEntry* entry = av_dict_get(metadata, key, nullptr, flags);
+        return TextCrc(entry ? entry->value : nullptr);
+    }
+
+    // The angle MediaSampleProvider::SetCommonVideoEncodingProperties sets (MF_MT_VIDEO_ROTATION) for a display matrix
+    // rotation: inverted, and only quarter turns.
+    static int WrapperRotation(double rotation)
+    {
+        if (rotation == 90) return 270;
+        if (rotation == -90) return 90;
+        if (rotation == 180 || rotation == -180) return 180;
+        return 0;
+    }
+
+    // As MediaSampleProvider::SetCommonVideoEncodingProperties: the "rotate" tag, else the display matrix.
+    static int WrapperRotation(const AVStream* stream)
+    {
+        const AVDictionaryEntry* tag = av_dict_get(stream->metadata, "rotate", nullptr, 0);
+        if (tag) return atoi(tag->value);
+        auto matrix = av_packet_side_data_get(stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+        if (!matrix || matrix->size < 9 * sizeof(int32_t)) return 0;
+        return WrapperRotation(av_display_rotation_get(reinterpret_cast<const int32_t*>(matrix->data)));
     }
 
     static long long Language(const char* text)
@@ -498,5 +593,16 @@ private:
         c.Check(index, 18, track.disposition & covered, static_cast<uint32_t>(stream->disposition) & covered);
         const AVDictionaryEntry* language = av_dict_get(stream->metadata, "language", nullptr, 0);
         c.Check(index, 19, Language(track.language), Language(language ? language->value : nullptr));
+
+        c.Check(index, 20, TextCrc(track.title), TagCrc(stream->metadata, "title"));
+        if (par->codec_type == AVMEDIA_TYPE_ATTACHMENT)
+        {
+            c.Check(index, 21, TextCrc(track.file_name), TagCrc(stream->metadata, "filename"));
+            c.Check(index, 22, TextCrc(track.mime_type), TagCrc(stream->metadata, "mimetype"));
+        }
+        if (par->codec_type == AVMEDIA_TYPE_VIDEO)
+        {
+            c.Check(index, 23, WrapperRotation(static_cast<double>(track.rotation)), WrapperRotation(stream));
+        }
     }
 };
