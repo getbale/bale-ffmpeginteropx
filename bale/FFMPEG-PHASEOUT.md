@@ -316,7 +316,7 @@ fragments beyond the existing queue limits (3.3 GB app budget, packet queues are
    (step 8b), not a transport.
 3. **DVD/DVB**: Rust decoders in bale_gpu behind the `bale_sub_bitmap_*` sink, starting with DVD
    (VobSub); A/B in progress. DVB later.
-4. **DTS**: deferred. Candidate for later, with AetherEngine: the `dca` crate in
+4. **DTS**: deferred. Console probe (2026-12-10): the Xbox has no Media Foundation DTS decoder; its only DTS MFT is the IEC 61937 converter (passthrough packing, not PCM), and DTS-HD MA files don't open in the system source. Without a receiver, DTS needs our own decoder (or FFmpeg's). Candidate for later, with AetherEngine: the `dca` crate in
    harletty/harletty-bridge (core, XXCH, XLL lossless, DTS:X bed). It self-declares as a port of
    FFmpeg's LGPL decoder, so treat it as LGPL-derived (fits AGPL bale_gpu, not the Apache wrapper);
    never use its DTS:X object renderer (objects are passed through or dropped, never processed).
