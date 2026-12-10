@@ -19,7 +19,9 @@
      layer and the wrapper does not use it), audio/subtitle dts = pts;
    - after a seek, audio and video packets before the seek track's first keyframe are dropped; packets
      after it are kept even if their pts is earlier; subtitles are not dropped.
-   Known deliberate differences are listed in the A/B report (MP3 BlockDuration, first AAC duration).
+   Known deliberate differences are listed in the A/B report (MP3 BlockDuration, first AAC duration; VFW
+   (V_MS/VFW/FOURCC) video: FFmpeg reads the block timestamps as dts and leaves some pts unset, here every
+   packet has its block timestamp as pts).
 
    MPEG-TS / M2TS (188-, 192- and 204-byte packets; FFmpeg's "mpegts"), packet for packet as FFmpeg's demuxer:
    - stream indices: the PMT ES loops, program by program in PAT order, fixed at open (streams of a later PMT
@@ -27,17 +29,42 @@
    - time base 1/90000 for every stream; pts and dts as the stream carries them (video dts included), signed:
      a start within 60 s of the 33-bit wrap gives negative timestamps before it; discontinuities are kept;
    - audio PES are split into frames (the first frame of a PES has its pts and pos, later ones running
-     timestamps and pos -1); H.264/HEVC are cut into access units; other video one packet per PES;
+     timestamps as av_add_stable gives them, and pos -1; durations one frame rounded down); H.264/HEVC are cut
+     into access units; other video one packet per PES;
    - BALE_DEMUX_PKT_CORRUPT on the packet after a continuity-counter gap; pos = offset of the transport packet
      (M2TS: of its 192-byte unit) where the PES starts, -1 when another packet took it;
-   - track start_time = the stream's first pts; duration from the last 256 KiB on a seekable source of known
-     size, NOPTS otherwise; language as the ISO 639 descriptor states it ("und" kept, as FFmpeg reports it);
-     disposition hearing/visual impaired and clean effects (0x80, 0x100, 0x200); no titles, chapters or
-     attachments; H.264/HEVC width/height from bale_codecpar on the parameter sets (extradata);
+   - track start_time and duration as in "Stream timings" below, the end of each stream from the last 256 KiB
+     on a seekable source of known size (largest pts + one frame; a video PES counts one frame at the
+     standard frame rate its dts steps fit, rounded down), unknown otherwise; language as the ISO 639, DVB
+     subtitling (0x59) or teletext (0x56) descriptor states it (the first entry; "und" kept, as FFmpeg
+     reports it); extradata of DVB subtitles 5 bytes per entry (page ids, subtitling type), of teletext 2
+     per entry (type/magazine, page), as FFmpeg; disposition hearing/visual impaired and clean effects
+     (0x80, 0x100, 0x200); no titles, chapters or attachments; H.264/HEVC width/height from bale_codecpar on
+     the parameter sets (extradata);
    - open reads ~5 s of packets (they are kept for read_packet, nothing is read twice) through the TS demuxer's
      own 64 KiB buffer (read_chunk does not apply), plus the tail read for the duration. max_packet_bytes bounds
      one PES or access unit; all assembly buffers together are bounded by 64 MiB (or 2 x max_packet_bytes when
      larger), so a stream that never ends a PES cannot grow memory.
+
+   Stream timings (start_time, duration, format start/duration) are FFmpeg's after avformat_find_stream_info
+   (measured with ffprobe 9.0.2 on real files; libavformat's update_stream_timings/fill_all_stream_timings):
+   - the probe window is what find_stream_info reads: from the start until every audio/video track has 8
+     packets (at most 2000 packets or max_packet_bytes queued) and, within FFmpeg's default bounds (5 MB of
+     packet data, one audio/video stream spanning 5 s, at most 20000 packets), until every PGS track (FFmpeg
+     decodes one for its size) and every MPEG-1/2/4 video track without extradata has a packet; MPEG-TS, and
+     files with a stream FFmpeg has no codec for (an attachment of another MIME type), read to those bounds.
+     The window's packets stay queued for read_packet; on a forward-only source nothing is read twice;
+   - own start: audio/video, the earliest pts among the track's first packets plus its skipped samples
+     (rescaled, rounded); subtitles and data, their first packet's pts in the window; MPEG-TS audio/video,
+     their first pts at open; Matroska VFW video and cover art have none;
+   - format start: the earliest audio/video start; a subtitle/data start less than 1 s earlier (or the only
+     one) wins; every value rescaled to microseconds on its own (av_rescale_q, halves away from zero);
+   - format duration: Matroska's Segment Duration; MPEG-TS the largest track duration or the latest track end
+     (own start + duration, each rescaled) minus the format start, whichever is larger;
+   - a track with no own start gets the format start and the format duration, rescaled to its time base
+     (Matroska: subtitles not seen in the window, cover art, attachments, VFW video; MPEG-TS: streams with no
+     packet in the window); other Matroska tracks have no duration, MPEG-TS tracks their end minus their own
+     start.
 
    IO model: synchronous, positional pull. The caller's read_at runs on the calling thread only, inside
    open/read_packet/seek/read_attachment. Header elements go through one internal buffer of
@@ -160,9 +187,11 @@ extern "C" {
 #define BALE_DEMUX_CODEC_DVB_SUBTITLE 0x205
 #define BALE_DEMUX_CODEC_HDMV_PGS 0x206
 #define BALE_DEMUX_CODEC_MOV_TEXT 0x207
+#define BALE_DEMUX_CODEC_DVB_TELETEXT 0x208 /* MPEG-TS teletext (FFmpeg: dvb_teletext; not rendered by Bale) */
 #define BALE_DEMUX_CODEC_ATTACHMENT 0x301 /* fonts and other files; image attachments are video tracks */
 #define BALE_DEMUX_CODEC_MJPEG 0x302      /* cover art (FFmpeg: video stream, disposition ATTACHED_PIC) */
 #define BALE_DEMUX_CODEC_PNG 0x303
+#define BALE_DEMUX_CODEC_BIN_DATA 0x304 /* MPEG-TS private data streams (FFmpeg: bin_data) */
 
 /* BaleDemuxIo.flags */
 #define BALE_DEMUX_IO_SEEKABLE 1u /* read_at accepts any offset. Without it the source is forward-only
@@ -229,13 +258,11 @@ typedef struct BaleDemuxFormat {
     const char* name;      /*  8: FFmpeg's AVInputFormat.name ("matroska,webm", "mpegts"), static */
     uint32_t nb_tracks;    /* 16: = AVFormatContext.nb_streams (attachments included) */
     uint32_t nb_chapters;  /* 20: first edition only, as FFmpeg */
-    int64_t start_time;    /* 24: microseconds (AV_TIME_BASE): earliest audio/video start, see track
-                              (no audio/video: the earliest start any stream states, e.g. DVB subtitles).
-                              The first bale_demux_format/bale_demux_track call reads packets ahead until
-                              every audio/video track has 8 (at most 2000 packets or max_packet_bytes
-                              queued); they stay queued for read_packet, nothing is read twice */
-    int64_t duration;      /* 32: microseconds; Segment Info Duration (MPEG-TS: estimated, see above), NOPTS
-                              if absent */
+    int64_t start_time;    /* 24: microseconds (AV_TIME_BASE), see "Stream timings" above. The first
+                              bale_demux_format/bale_demux_track call reads the probe window ahead; its packets
+                              stay queued for read_packet, nothing is read twice */
+    int64_t duration;      /* 32: microseconds; Segment Info Duration (MPEG-TS: from the track ends, see
+                              "Stream timings"), NOPTS if unknown */
     int64_t bit_rate;      /* 40: bits/s from size and duration, 0 = unknown */
     const char* title;     /* 48: Segment Info Title, UTF-8, NUL-terminated, NULL = none; owned by the handle */
     uint32_t flags;        /* 56 */
@@ -258,10 +285,10 @@ typedef struct BaleDemuxTrack {
                                              type as FFmpeg ("ttf", "otf"), "" when FFmpeg has none */
     uint32_t time_base_num;          /*  24 */
     uint32_t time_base_den;          /*  28 */
-    int64_t start_time;              /*  32: time base; first pts + skip_samples rescaled (rounded), as
-                                             FFmpeg; subtitles, cover art and attachments get the format
-                                             start; NOPTS = unknown */
-    int64_t duration;                /*  40: time base; NOPTS = unknown */
+    int64_t start_time;              /*  32: time base; see "Stream timings" above (own start, else the
+                                             format start); NOPTS = unknown */
+    int64_t duration;                /*  40: time base; see "Stream timings" (tracks without an own start:
+                                             the format duration); NOPTS = unknown */
     uint32_t disposition;            /*  48: AV_DISPOSITION_* values (default 1, original 4, comment 8,
                                              forced 0x40, hearing 0x80, visual 0x100, attached_pic 0x400) */
     char language[4];                /*  52: ISO 639-2 + NUL from the Language element (spec default
@@ -271,7 +298,9 @@ typedef struct BaleDemuxTrack {
     const uint8_t* extradata;        /*  64: in FFmpeg's form (codecpar.extradata): VFW minus the
                                              40-byte BITMAPINFOHEADER, ACM cbSize bytes, ALAC with its
                                              12-byte atom header, FLAC the 34-byte STREAMINFO, VP8/VP9
-                                             none, otherwise CodecPrivate; NULL = none */
+                                             none, otherwise CodecPrivate; MPEG-1/2/4 video without one: the
+                                             headers before the first picture of the track's first packet
+                                             (FFmpeg's extract_extradata, e.g. an MPEG-4 VOL); NULL = none */
     uint64_t extradata_size;         /*  72 */
     uint32_t codec_tag;              /*  80: fourcc FFmpeg would set (VFW biCompression, ACM wFormatTag), 0 */
     uint32_t bit_rate;               /*  84: bits/s, 0 = unknown */
@@ -284,8 +313,9 @@ typedef struct BaleDemuxTrack {
     uint32_t initial_padding;        /* 116: samples (CodecDelay) = codecpar.initial_padding */
     uint32_t trailing_padding;       /* 120: samples, 0 (MKV states it per block, see packet) */
     uint32_t seek_preroll;           /* 124: samples (SeekPreRoll), = codecpar.seek_preroll */
-    uint32_t width;                  /* 128: video PixelWidth; VobSub canvas (CodecPrivate "size:"); 0 for
-                                             cover art (its bytes are not read at open) */
+    uint32_t width;                  /* 128: video PixelWidth; VobSub canvas (CodecPrivate "size:"); PGS: the
+                                             video size of its first packet in the probe window; 0 for cover
+                                             art (its bytes are not read at open) */
     uint32_t height;                 /* 132 */
     int32_t rotation;                /* 136: display matrix degrees, av_display_rotation_get sign (MKV
                                              Projection / MP4 tkhd); 0 = none */

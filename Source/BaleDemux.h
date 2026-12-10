@@ -171,6 +171,8 @@ public:
         case BALE_DEMUX_CODEC_MOV_TEXT: return AV_CODEC_ID_MOV_TEXT;
         case BALE_DEMUX_CODEC_MJPEG: return AV_CODEC_ID_MJPEG;
         case BALE_DEMUX_CODEC_PNG: return AV_CODEC_ID_PNG;
+        case BALE_DEMUX_CODEC_DVB_TELETEXT: return AV_CODEC_ID_DVB_TELETEXT;
+        case BALE_DEMUX_CODEC_BIN_DATA: return AV_CODEC_ID_BIN_DATA;
         default: return AV_CODEC_ID_NONE;
         }
     }
