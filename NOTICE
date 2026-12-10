@@ -22,6 +22,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleToneMap.h
              Source/BaleAudioTap.h
              Source/bale_audio_tap.h (copied from Bale)
+             Source/bale_alac.h
              Source/BaleFlac.h
              Source/bale_flac.h
              Source/BaleOpus.h
