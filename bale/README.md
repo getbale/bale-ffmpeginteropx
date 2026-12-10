@@ -1128,6 +1128,29 @@ bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not
 libvorbis streams, mono to 7.1, 22.05-96 kHz, q0-q10): ~131 dB SNR vs FFmpeg's decoder, same total
 sample count; about 3x FFmpeg's decode time, under 1% of a core for 5.1. Console untested.
 
+## ALAC decoder in bale_gpu
+
+`bale_alac_decoder=1` (0..1, unset/0 = FFmpeg's `alac` decoder, as upstream) decodes ALAC (Apple
+Lossless) streams with `bale_alac_*` ABI 1 in Bale's `bale_gpu.dll` (the Rust `alac` crate, git master;
+contract in `Source/bale_alac.h`). The 24-byte ALACSpecificConfig is found in the codec extradata,
+bounds-checked, as FFmpeg's decoder accepts it: the 36-byte `alac` atom (config at offset 12), a bare
+24-byte config (alone or followed by a `chan` atom), or 28 bytes with a 4-byte version/flags field
+first; exactly those 24 bytes go to `bale_alac_create`, which checks the values. Extradata in another
+shape, or a config create rejects (frame length over 65536, more than 8 channels, a bit depth other
+than 16/20/24/32), keeps FFmpeg. `BaleAlacAudioSampleProvider` (`Source/BaleAlac.h`) decodes each
+packet (one ALAC frame, independent, so there is no reset) and copies the block once into an
+`AVFrame` in the codec context's sample format, as FFmpeg's decoder outputs it: S16P for 16-bit,
+S32P with samples left-justified for 20/24/32-bit (packed S16/S32 handled too), with the block's
+channel mask (a channel count or rate that differs from the codec context fails the stream). Frames
+take their packet's pts. Decode errors (`E_DATA`) are logged (first 5) and the packet dropped.
+
+Logs `Bale audio: ALAC stream N decoded by bale_gpu (C ch B bit R Hz)`, or `Bale audio: ALAC stream N:
+bale_gpu decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, `extradata`,
+`create failed`) and FFmpeg decodes as before. Linux A/B (alac.rs git master): bit-exact with the
+source PCM on 54 files (16/20/24/32-bit, mono to 7.1, 44.1-192 kHz, MP4 and Matroska), as FFmpeg's
+decoder is; 0 panics over 260k corrupted packets; about 2.7x FFmpeg's decode time, about 1% of a core
+for 60 s of 5.1. Console untested.
+
 ## Audio conversion in bale_gpu
 
 `bale_swr=1` (0..1, unset/0 = libswresample, as upstream) converts decoded audio with `bale_swr_*` ABI 1
