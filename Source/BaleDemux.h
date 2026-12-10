@@ -1,10 +1,12 @@
 #pragma once
 #include "pch.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <new>
 
 extern "C"
@@ -127,6 +129,24 @@ struct BaleDemuxExports
 class BaleDemux
 {
 public:
+    // Owns the second view and the bale_demux handle. Not movable: the handle's BaleDemuxIo points at it.
+    struct Session
+    {
+        winrt::com_ptr<IStream> view;
+        void* handle = nullptr;
+        uint32_t format = BALE_DEMUX_FORMAT_NONE; // the BALE_DEMUX_FORMAT_* bit the handle was opened with
+        std::atomic<bool> aborted{ false };       // BaleDemuxIo.aborted; set by the owner to end a blocked read
+
+        Session() = default;
+        Session(const Session&) = delete;
+        Session& operator=(const Session&) = delete;
+
+        ~Session()
+        {
+            if (handle) BaleDemuxExports::Get().destroy(handle);
+        }
+    };
+
     // AVCodecID for a BaleDemuxTrack.codec value; AV_CODEC_ID_NONE when not mapped.
     static AVCodecID CodecIdFor(uint32_t codec)
     {
@@ -179,13 +199,16 @@ public:
 
     // Opens bale_demux on a second view of `primary` (the IStream FFmpeg reads), compares and closes it.
     // `source` is the app's stream, used only when primary cannot be cloned. Never throws; changes nothing
-    // FFmpeg uses.
+    // FFmpeg uses. With `keep`, a session whose comparison ran to the end (result 0) is handed over instead
+    // of closed, its read position still at the first packet (BaleDemuxPackets.h compares packets with it).
     static void Shadow(const AVFormatContext* formatCtx, IStream* primary,
-        winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats) noexcept
+        winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats,
+        std::unique_ptr<Session>* keep = nullptr) noexcept
     {
         try
         {
-            ShadowImpl(formatCtx, primary, source, formats);
+            auto session = ShadowImpl(formatCtx, primary, source, formats);
+            if (keep) *keep = std::move(session);
         }
         catch (winrt::hresult_error const& error)
         {
@@ -203,21 +226,11 @@ public:
     }
 
 private:
-    // Owns the second view and the bale_demux handle.
-    struct Session
-    {
-        winrt::com_ptr<IStream> view;
-        void* handle = nullptr;
-
-        ~Session()
-        {
-            if (handle) BaleDemuxExports::Get().destroy(handle);
-        }
-    };
+    friend class BaleDemuxPackets;
 
     static int64_t ReadAt(void* opaque, uint64_t offset, uint8_t* buf, uint64_t size)
     {
-        auto view = static_cast<IStream*>(opaque);
+        auto view = static_cast<Session*>(opaque)->view.get();
         if (offset > static_cast<uint64_t>(LLONG_MAX)) return 0;
         LARGE_INTEGER position{};
         position.QuadPart = static_cast<LONGLONG>(offset);
@@ -233,6 +246,11 @@ private:
             if (read == 0) break; // end of the source (S_FALSE)
         }
         return static_cast<int64_t>(total);
+    }
+
+    static int32_t IoAborted(void* opaque)
+    {
+        return static_cast<Session*>(opaque)->aborted.load(std::memory_order_relaxed) ? 1 : 0;
     }
 
     static uint8_t* Alloc(void*, uint64_t size, void** token)
@@ -314,90 +332,94 @@ private:
         }
     };
 
-    static void ShadowImpl(const AVFormatContext* formatCtx, IStream* primary,
+    // Returns the session when every call succeeded (result 0), else nullptr.
+    static std::unique_ptr<Session> ShadowImpl(const AVFormatContext* formatCtx, IStream* primary,
         winrt::Windows::Storage::Streams::IRandomAccessStream const& source, int formats)
     {
         auto& api = BaleDemuxExports::Get();
         if (!api.Available())
         {
             av_log(nullptr, AV_LOG_INFO, "Bale demux: unavailable (%s)\n", api.unavailableReason);
-            return;
+            return nullptr;
         }
         if (!primary)
         {
             av_log(nullptr, AV_LOG_INFO, "Bale demux: skipped: not seekable\n");
-            return;
+            return nullptr;
         }
-        Session session;
-        session.view = SecondView(primary, source);
-        if (!session.view)
+        auto session = std::make_unique<Session>();
+        session->view = SecondView(primary, source);
+        if (!session->view)
         {
-            return; // SecondView logged why
+            return nullptr; // SecondView logged why
         }
 
         STATSTG status{};
         uint64_t totalSize = BALE_DEMUX_UNKNOWN_SIZE;
-        if (SUCCEEDED(session.view->Stat(&status, STATFLAG_NONAME))) totalSize = status.cbSize.QuadPart;
+        if (SUCCEEDED(session->view->Stat(&status, STATFLAG_NONAME))) totalSize = status.cbSize.QuadPart;
 
         uint8_t head[4096];
-        int64_t headSize = ReadAt(session.view.get(), 0, head, sizeof(head));
+        int64_t headSize = ReadAt(session.get(), 0, head, sizeof(head));
         if (headSize <= 0)
         {
             av_log(nullptr, AV_LOG_INFO, "Bale demux: open failed (%d)\n", BALE_DEMUX_E_IO);
-            return;
+            return nullptr;
         }
         uint32_t probed = api.probe(head, static_cast<uint64_t>(headSize), totalSize);
         if (probed == BALE_DEMUX_FORMAT_NONE || (probed & static_cast<uint32_t>(formats)) == 0)
         {
             av_log(nullptr, AV_LOG_INFO, "Bale demux: not probed as a supported format (%u)\n", probed);
-            return;
+            return nullptr;
         }
 
         BaleDemuxIo io{};
         io.struct_size = sizeof(BaleDemuxIo);
         io.flags = BALE_DEMUX_IO_SEEKABLE;
         io.size = totalSize;
-        io.opaque = session.view.get();
+        io.opaque = session.get();
         io.read_at = ReadAt;
-        io.aborted = nullptr;
+        io.aborted = IoAborted;
         BaleDemuxAlloc alloc{};
         alloc.alloc = Alloc;
         alloc.release = Release;
 
         auto start = std::chrono::steady_clock::now();
-        int32_t result = api.open(&io, &alloc, nullptr, probed & static_cast<uint32_t>(formats), &session.handle);
+        int32_t result = api.open(&io, &alloc, nullptr, probed & static_cast<uint32_t>(formats), &session->handle);
         long long openMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-        if (result < 0 || !session.handle)
+        if (result < 0 || !session->handle)
         {
-            session.handle = nullptr;
+            session->handle = nullptr;
             av_log(nullptr, AV_LOG_INFO, "Bale demux: open failed (%d)\n", result);
-            return;
+            return nullptr;
         }
 
         Comparison c;
         BaleDemuxFormat format{};
         format.struct_size = sizeof(BaleDemuxFormat);
-        result = api.format(session.handle, &format);
+        result = api.format(session->handle, &format);
         int streams = 0;
         if (result >= 0)
         {
             streams = static_cast<int>(format.nb_tracks);
-            CompareFormat(api, session.handle, formatCtx, format, c);
+            CompareFormat(api, session->handle, formatCtx, format, c);
             unsigned count = (std::min)(format.nb_tracks, formatCtx->nb_streams);
             for (unsigned i = 0; i < count && result >= 0; i++)
             {
                 BaleDemuxTrack track{};
                 track.struct_size = sizeof(BaleDemuxTrack);
-                result = api.track(session.handle, i, &track);
+                result = api.track(session->handle, i, &track);
                 if (result >= 0) CompareTrack(static_cast<int>(i), track, formatCtx->streams[i], c);
             }
         }
 
         BaleDemuxStats stats{};
         stats.struct_size = sizeof(BaleDemuxStats);
-        if (api.stats(session.handle, &stats) < 0) stats.read_bytes = 0;
+        if (api.stats(session->handle, &stats) < 0) stats.read_bytes = 0;
         av_log(nullptr, AV_LOG_INFO, "Bale demux: result=%d streams=%d compared=%d mismatches=%d expected=%d open_ms=%lld read_bytes=%llu\n",
             result, streams, c.compared, c.mismatches, c.expected, openMs, static_cast<unsigned long long>(stats.read_bytes));
+        if (result != BALE_DEMUX_OK) return nullptr;
+        session->format = probed & static_cast<uint32_t>(formats);
+        return session;
     }
 
     static void CompareFormat(const BaleDemuxExports& api, void* handle, const AVFormatContext* formatCtx, const BaleDemuxFormat& format, Comparison& c)

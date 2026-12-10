@@ -13,6 +13,8 @@
 #include "text_encoding_detect.h"
 #include "GpuDecoderImagePool.h"
 
+class BaleDemuxPackets;
+
 namespace winrt::FFmpegInteropX::implementation
 {
     using namespace winrt::Windows::Foundation;
@@ -456,6 +458,11 @@ namespace winrt::FFmpegInteropX::implementation
         int baleDemux = 0;
         // Bale: BALE_DEMUX_FORMAT_* bits bale_demux may handle (1 Matroska/WebM, 2 MP4, 4 fMP4 stream, 8 MPEG-TS).
         int baleDemuxFormats = 1;
+        // Bale (with bale_demux=1): FFmpeg packets compared with bale_demux's after open (0 = no packet
+        // comparison, nothing started) and after each demuxer seek (BaleDemuxPackets.h).
+        int baleDemuxPackets = 0;
+        int baleDemuxSeekPackets = 200;
+        std::shared_ptr<BaleDemuxPackets> baleDemuxPacketShadow;
         int baleSwr = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.

@@ -22,6 +22,7 @@
 #include "BaleMpa.h"
 #include "BaleCodecPar.h"
 #include "BaleDemux.h"
+#include "BaleDemuxPackets.h"
 #include "BaleStackTrace.h"
 #include "BalePcm.h"
 #include "BaleFlac.h"
@@ -594,9 +595,11 @@ namespace winrt::FFmpegInteropX::implementation
         }
 
         // Bale: shadow comparison of bale_gpu's container demuxer; libavformat keeps demuxing.
+        std::unique_ptr<BaleDemux::Session> baleDemuxSession;
         if (SUCCEEDED(hr) && baleDemux == 1)
         {
-            BaleDemux::Shadow(avFormatCtx, fileStreamData.get(), baleDemuxSource, baleDemuxFormats);
+            BaleDemux::Shadow(avFormatCtx, fileStreamData.get(), baleDemuxSource, baleDemuxFormats,
+                baleDemuxPackets > 0 ? &baleDemuxSession : nullptr);
         }
         else if (SUCCEEDED(hr) && baleDemux == 2)
         {
@@ -609,6 +612,13 @@ namespace winrt::FFmpegInteropX::implementation
             if (m_pReader == nullptr)
             {
                 hr = E_OUTOFMEMORY;
+            }
+            else if (baleDemuxSession)
+            {
+                // Before the first av_read_frame: both demuxers start at the first packet.
+                baleDemuxPacketShadow = BaleDemuxPackets::Start(std::move(baleDemuxSession), avFormatCtx,
+                    baleDemuxPackets, baleDemuxSeekPackets);
+                if (baleDemuxPacketShadow) m_pReader->SetBaleDemuxTap(baleDemuxPacketShadow);
             }
         }
 
@@ -2345,6 +2355,17 @@ namespace winrt::FFmpegInteropX::implementation
         if (m_pReader != nullptr)
         {
             m_pReader->Stop();
+            // Bale: detach the packet shadow under the reader's lock before it stops (below).
+            m_pReader->SetBaleDemuxTap(nullptr);
+        }
+        if (baleDemuxPacketShadow)
+        {
+            // Bale: ends a blocked read on its second view and joins its thread; it holds no FFmpeg state.
+            baleDemuxPacketShadow->Stop();
+            baleDemuxPacketShadow = nullptr;
+        }
+        if (m_pReader != nullptr)
+        {
             m_pReader->Flush();
             m_pReader = nullptr;
         }
@@ -3041,6 +3062,8 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_codecpar") { target = &baleCodecPar; minimum = 0; maximum = 1; }
         else if (key == "bale_demux") { target = &baleDemux; minimum = 0; maximum = 2; }
         else if (key == "bale_demux_formats") { target = &baleDemuxFormats; minimum = 1; maximum = 15; }
+        else if (key == "bale_demux_packets") { target = &baleDemuxPackets; minimum = 0; maximum = 100000; }
+        else if (key == "bale_demux_seek_packets") { target = &baleDemuxSeekPackets; minimum = 0; maximum = 10000; }
         else if (key == "bale_swr") { target = &baleSwr; minimum = 0; maximum = 1; }
         else if (key == "bale_subtitle_stream") { target = &baleSubtitleStream; minimum = 0; maximum = 65535; }
         // Retired (bale.93): the audio track by AVStream index; bale_audio_ordinal replaced it.

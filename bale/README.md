@@ -1405,6 +1405,63 @@ Expected difference (counted in `expected=`, not a mismatch): an MPEG-2 video tr
 passes CodecPrivate as extradata and FFmpeg has none (fields 14/15 skipped, one `expected` line).
 `codec` 0 (not in ABI 1's lists) or an unmapped value logs `not mapped` instead of a comparison.
 
+### Packet comparison (bale_demux_packets)
+
+With `bale_demux=1`, `bale_demux_packets` (decimal, 0..100000, default 0 = off) also compares packets
+(`Source/BaleDemuxPackets.h`). It starts only when the open-time comparison above ended with `result=0`;
+that handle is kept instead of closed, so it starts at the first packet like FFmpeg. libavformat keeps
+demuxing and playing; bale_demux reads the same input on its second view on its own thread
+(below-normal priority), and its packets are matched per stream in order (the k-th FFmpeg packet of
+stream s against the k-th bale_demux packet of stream s).
+
+- `bale_demux_packets`: FFmpeg packets compared after open (window 0).
+- `bale_demux_seek_packets` (decimal, 0..10000, default 200): packets compared after each demuxer seek
+  (`av_seek_frame`/`avformat_seek_file` in `FFmpegReader`, mapped to bale_demux_seek with the same
+  min/ts/max; `AVSEEK_FLAG_ANY` = `BALE_DEMUX_SEEK_ANY`). Buffered seeks inside the packet queues do not
+  seek the demuxer and open no window. 0 = no comparison after seeks.
+- Each window also stops at 64 MiB of FFmpeg payload, 64 MiB of bale_demux payload, or 4096 bale_demux
+  packets waiting for their FFmpeg partner (constants).
+- Discard mirror: every window starts with each stream's `AVStream.discard` state (`AVDISCARD_ALL` or
+  not) applied with `bale_demux_set_discard`; a change during a window is applied as it is seen. FFmpeg
+  packets of a discarded stream are not compared. A stream enabled mid-window is paired by pts first
+  (each demuxer starts it at its own read position).
+
+Cost and bounds (console limits: 3328 MiB per app shared by CPU and GPU; the reader runs in the
+input-idle state where CPU copies are 3.6-4x slower). The reader thread only takes an `av_packet_ref` of
+each packet (no payload copy) into a queue of at most 512 packets or 32 MiB of referenced payload. When the
+queue is full the packet is not queued and the window closes (`dropped=` counts the packets it would still
+have compared) until the next seek: the comparison never stalls playback or grows memory. The comparator
+CRCs both payloads and frees each bale_demux packet right away (one payload at a time). Its reads are
+extra range requests on a network source. Close sets `BaleDemuxIo.aborted`, joins the thread (after a read
+in progress returns) and detaches the tap under the reader's demux lock before the reader stops.
+
+Log lines:
+
+    Bale demux: packet mismatch window=%d stream=%d index=%lld field=%d ours=%lld ffmpeg=%lld
+    Bale demux: packets window=%d open|seek compared=%d mismatches=%d dropped=%d read_bytes=%llu ms=%lld
+    Bale demux: packets window=%d read error (%d)        (a BALE_DEMUX_E_* code; the window closes)
+    Bale demux: packets window=%d limit reached (1|2)    (1 = 4096 waiting packets, 2 = 64 MiB read)
+
+Only the first mismatch per stream per window is logged; `mismatches=` counts all. `index` is the
+stream's packet number in the window, `read_bytes` what bale_demux read from the source in it.
+
+| id | field | FFmpeg value |
+|---|---|---|
+| 30 | pts | `AVPacket.pts` |
+| 31 | dts (not compared for Matroska video: bale_demux leaves it NOPTS by design) | `AVPacket.dts` |
+| 32 | duration | `AVPacket.duration` |
+| 33 | size | `AVPacket.size` |
+| 34 | key flag | `AV_PKT_FLAG_KEY` |
+| 35 | corrupt flag | `AV_PKT_FLAG_CORRUPT` |
+| 36 | discard flag | `AV_PKT_FLAG_DISCARD` |
+| 37 | payload CRC-32 (IEEE) | `AVPacket.data` |
+| 38 | skip samples at start | `AV_PKT_DATA_SKIP_SAMPLES` bytes 0-3 (0 = none) |
+| 39 | skip samples at end (discard padding) | `AV_PKT_DATA_SKIP_SAMPLES` bytes 4-7 |
+| 40 | seek result (ours = `BALE_DEMUX_E_*`, ffmpeg 0; the window closes) | the seek succeeded |
+| 41 | landing pts (first packet of each stream after a seek) | `AVPacket.pts` |
+| 42 | landing key flag | `AV_PKT_FLAG_KEY` |
+| 43 | stream order: bale_demux has no packet of the stream left (ours -1 at its EOF; the window closes) | stream index |
+
 ## DVD subtitle decoder in bale_gpu
 
 `bale_sub_dvd_decoder=1` (0..1, unset/0 = FFmpeg's `dvdsub` decoder, as upstream) decodes DVD

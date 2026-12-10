@@ -27,6 +27,7 @@
 using namespace Concurrency;
 
 class StreamBuffer;
+class BaleDemuxPackets;
 
 class FFmpegReader
 {
@@ -42,6 +43,8 @@ public:
     void Stop();
     void Flush();
     HRESULT Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan currentPosition, bool allowFastSeek, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream, bool fastSeekBackwardOnly = false);
+    // Bale: packet-level bale_demux shadow (BaleDemuxPackets.h); set under demuxMutex, nullptr detaches.
+    void SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap);
 
 private:
 
@@ -79,4 +82,6 @@ private:
     bool seekBackwardOnly = false;
     TimeSpan lastSeekStart { 0 };
     TimeSpan lastSeekActual { 0 };
+    // Bale: under demuxMutex. Sees every packet av_read_frame returns and every demuxer seek.
+    std::shared_ptr<BaleDemuxPackets> baleDemuxTap;
 };

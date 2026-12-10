@@ -20,6 +20,7 @@
 #include "FFmpegReader.h"
 #include "StreamBuffer.h"
 #include "UncompressedSampleProvider.h"
+#include "BaleDemuxPackets.h"
 
 using namespace Concurrency;
 
@@ -32,6 +33,12 @@ FFmpegReader::FFmpegReader(AVFormatContext* avFormatCtx, std::vector<shared_ptr<
 
 FFmpegReader::~FFmpegReader()
 {
+}
+
+void FFmpegReader::SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap)
+{
+    std::lock_guard demuxLock(demuxMutex);
+    baleDemuxTap = std::move(tap);
 }
 
 void FFmpegReader::Start()
@@ -166,6 +173,7 @@ HRESULT FFmpegReader::Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan
         }
         else
         {
+            BaleDemuxPackets::OnSeekFrame(baleDemuxTap.get(), avFormatCtx, stream->StreamIndex(), seekTarget, AVSEEK_FLAG_BACKWARD);
             // Flush all active streams with buffers
             FlushCodecsAndBuffers();
         }
@@ -238,6 +246,7 @@ HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, Time
     }
     else
     {
+        if (baleDemuxTap) baleDemuxTap->OnSeek(avFormatCtx, videoStream->StreamIndex(), min, seekTarget, max, 0);
         // Flush all active streams with buffers
         FlushCodecsAndBuffers();
 
@@ -283,6 +292,7 @@ HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, Time
             }
             else
             {
+                if (baleDemuxTap) baleDemuxTap->OnSeek(avFormatCtx, videoStream->StreamIndex(), min, seekTarget, max, 0);
                 // Flush all active streams with buffers
                 FlushCodecsAndBuffers();
 
@@ -321,6 +331,7 @@ HRESULT FFmpegReader::SeekFast(TimeSpan position, TimeSpan& actualPosition, Time
                         }
                         else
                         {
+                            BaleDemuxPackets::OnSeekFrame(baleDemuxTap.get(), avFormatCtx, videoStream->StreamIndex(), seekTarget, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
                             // Flush all active streams with buffers
                             FlushCodecsAndBuffers();
 
@@ -561,6 +572,7 @@ int FFmpegReader::ReadPacket()
     else
     {
         errorCount = 0;
+        if (baleDemuxTap) baleDemuxTap->OnPacket(avFormatCtx, avPacket);
         if (avPacket->stream_index == forceReadStream)
         {
             forceReadStream = -1;
