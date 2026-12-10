@@ -158,6 +158,7 @@ extern "C" {
 #define BALE_DEMUX_CONFIG_SIZE_1 48u
 #define BALE_DEMUX_FORMAT_SIZE_1 80u
 #define BALE_DEMUX_TRACK_SIZE_1 200u
+#define BALE_DEMUX_AUDIO_PARAMS_SIZE_1 80u
 #define BALE_DEMUX_CHAPTER_SIZE_1 56u
 #define BALE_DEMUX_PACKET_SIZE_1 144u
 #define BALE_DEMUX_STATS_SIZE_1 64u
@@ -338,6 +339,36 @@ typedef struct BaleDemuxTrack {
     uint32_t reserved[8];            /* 168: zero */
 } BaleDemuxTrack;                    /* 200 */
 
+/* BaleDemuxAudioParams.valid: which values are settled. A clear bit = unknown: the header data read so far does not
+   decide it, or FFmpeg has no value there either (no profile, bit rate or frame size); its field is then 0
+   (profile -99). */
+#define BALE_AP_CODEC 0x001u                 /* codec */
+#define BALE_AP_PROFILE 0x002u               /* profile */
+#define BALE_AP_SAMPLE_RATE 0x004u           /* sample_rate */
+#define BALE_AP_CHANNELS 0x008u              /* channels */
+#define BALE_AP_CHANNEL_MASK 0x010u          /* channel_mask (0 with the bit set = ordered by count only) */
+#define BALE_AP_BITS_PER_RAW_SAMPLE 0x020u   /* bits_per_raw_sample (0 with the bit set = FFmpeg reports none) */
+#define BALE_AP_BITS_PER_CODED_SAMPLE 0x040u /* bits_per_coded_sample */
+#define BALE_AP_BIT_RATE 0x080u              /* bit_rate */
+#define BALE_AP_FRAME_SIZE 0x100u            /* frame_size */
+
+/* An audio stream's codecpar as FFmpeg 9.1 has it after avformat_find_stream_info (bale_demux_audio_params). */
+typedef struct BaleDemuxAudioParams {
+    uint32_t struct_size;            /*   0 */
+    uint32_t valid;                  /*   4: BALE_AP_* */
+    uint32_t codec;                  /*   8: BALE_DEMUX_CODEC_*; differs from the track's where the frames say so
+                                             (E-AC-3 in an AC-3 track, another MPEG audio layer) */
+    int32_t profile;                 /*  12: AV_PROFILE_*: AAC LC/HE, EAC3_DDP_ATMOS, TRUEHD_ATMOS, DTS_* */
+    uint32_t sample_rate;            /*  16: Hz, after SBR and the DTS extensions */
+    uint32_t channels;               /*  20: with E-AC-3 dependent substreams and DTS extensions */
+    uint64_t channel_mask;           /*  24: AV_CH_* bits */
+    uint32_t bits_per_raw_sample;    /*  32: TrueHD/MLP, DTS-HD MA, FLAC, ALAC, 24/32-bit PCM */
+    uint32_t bits_per_coded_sample;  /*  36: the container's BitDepth; PCM: the sample size */
+    uint64_t bit_rate;               /*  40: bits/s */
+    uint32_t frame_size;             /*  48: samples (AAC, TrueHD/MLP, MPEG audio) */
+    uint32_t reserved[7];            /*  52: zero */
+} BaleDemuxAudioParams;              /*  80 */
+
 typedef struct BaleDemuxChapter {
     uint32_t struct_size;  /*  0 */
     uint32_t reserved0;    /*  4: zero */
@@ -422,6 +453,19 @@ int32_t bale_demux_container_video(void* handle, uint32_t index, BaleContainerVi
    keyframe in that window first_frame is empty. Returns bale_codecpar's result codes; *out is written unless
    E_ARG. */
 int32_t bale_demux_video_params(void* handle, uint32_t index, BaleVideoParams* out);
+
+/* Audio tracks: the stream parameters FFmpeg 9.1 reports after avformat_find_stream_info, from the container, the
+   extradata and the header of the track's first packet; nothing is decoded. Values that stay open have their
+   BALE_AP_* bit clear, never a guess:
+   - AAC whose config does not say whether it has SBR: FFmpeg asks the first frame. A frame that cannot hold SBR
+     settles it; one that can leaves sample_rate, profile and frame_size clear (mono: channels too). AAC other
+     than Main/LC/SSR/LTP with SBR/PS: everything clear.
+   - Headers that do not parse: the values they would settle.
+   Call it before the first bale_demux_read_packet: the first call reads ahead to the track's first packet, bounded like
+   the start-time probe (2000 packets or max_packet_bytes queued); the packets stay queued for read_packet.
+   A track without a packet in that window keeps the container's and the extradata's values and returns OK.
+   E_ARG for a track that is not audio. */
+int32_t bale_demux_audio_params(void* handle, uint32_t index, BaleDemuxAudioParams* out);
 
 /* AVStream.discard: 0 = deliver, 1 = drop (AVDISCARD_ALL). Dropped tracks' payloads are skipped without
    allocation or reading: the next read_at simply starts at a higher offset (on a forward-only source the

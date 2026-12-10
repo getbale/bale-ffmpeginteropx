@@ -1392,7 +1392,7 @@ Field ids:
 | 5 | chapter start (ns) | `AVChapter.start` rescaled |
 | 6 | chapter end (ns) | `AVChapter.end` rescaled; ours NOPTS (open end) counts as expected |
 | 7 | chapter title, CRC-32 of the UTF-8 bytes (0 = none or empty) | `AVChapter.metadata["title"]`, read with `AV_DICT_IGNORE_SUFFIX` |
-| 8 | format title, CRC-32 | `AVFormatContext.metadata["title"]` |
+| 8 | format title, CRC-32; ours none counts as expected (FFmpeg also reads it from Tags) | `AVFormatContext.metadata["title"]` |
 | 10 | kind | `codecpar.codec_type` (attachment = `AVMEDIA_TYPE_ATTACHMENT`) |
 | 11 | codec | `codecpar.codec_id` (attachments not compared) |
 | 12, 13 | time base num, den | `AVStream.time_base` |
@@ -1458,8 +1458,9 @@ Reasons: 1 no such input format in FFmpeg, 2 a bale_demux call failed, 3 audio o
 | 121, 122, 123 | best video, audio, subtitle stream | `av_find_best_stream` |
 | 124 | end (ns) of a chapter whose end field 6 counts as expected; `stream` is the chapter | `AVChapter.end` |
 
-Expected until bale_demux exports `bale_demux_audio_params`: audio mismatches in the fields only the bitstream
-states (92, 94, 95, 96, 102, and 93 for DTS-HD MA). Ours has the container's ratio in 67/68 and 71/72 where the
+Since bale.134 the audio values come from `bale_demux_audio_params` (Bale c21a491b or later; without that export
+the build fails, reason 9), over the container's. AAC whose sample rate only decoding would tell, and Matroska
+AAC without a config, fail the build (reason 8). Ours has the container's ratio in 67/68 and 71/72 where the
 container states one; FFmpeg has the bitstream's.
 
 ### Packet comparison (bale_demux_packets)

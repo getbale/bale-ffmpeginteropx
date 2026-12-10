@@ -13,6 +13,7 @@ extern "C"
 {
 #include <libavcodec/codec_desc.h>
 #include <libavcodec/packet.h>
+#include <libavutil/avstring.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/display.h>
 #include <libavutil/dovi_meta.h>
@@ -35,7 +36,7 @@ static_assert(BALE_DEMUX_NOPTS == AV_NOPTS_VALUE, "bale_demux and FFmpeg share t
 // avformat_close_input. It owns copies of everything; it doesn't refer to the handle after Build.
 //
 // Cost: once per open. Copies extradata and, when asked for, attachments (at most 32 MiB each); no packet payload.
-// bale_demux_video_params may read ahead to a video track's first keyframe (the packets stay queued in the handle).
+// bale_demux_video_params and _audio_params may read ahead to a track's first packets (they stay queued in the handle).
 //
 // Log (av_log INFO, numbers only):
 //   Bale demux: context failed stream=%d reason=%d (%d)    (reason: FailReason; then the AVERROR)
@@ -74,6 +75,8 @@ public:
         VideoSize = 5,      // video without a size
         OutOfMemory = 6,
         BadValue = 7,       // a value FFmpeg's structures cannot hold
+        AacUnsettled = 8,   // AAC whose sample rate only decoding tells (unstated SBR), or Matroska AAC without a config
+        NoAudioParams = 9,  // this bale_gpu has no bale_demux_audio_params
     };
 
     // Returns 0 and a context for Free, or a negative AVERROR with *out null.
@@ -213,7 +216,7 @@ private:
         case AVMEDIA_TYPE_VIDEO:
             return coverArt ? 0 : FillVideo(handle, track, index, stream, reason);
         case AVMEDIA_TYPE_AUDIO:
-            return FillAudio(track, par, reason);
+            return FillAudio(handle, track, index, context, par, reason);
         case AVMEDIA_TYPE_SUBTITLE:
             par->width = static_cast<int>(track.width);
             par->height = static_cast<int>(track.height);
@@ -454,7 +457,9 @@ private:
 
     // Audio
 
-    static int FillAudio(const BaleDemuxTrack& track, AVCodecParameters* par, int& reason)
+    // The container's values, overwritten by the ones bale_demux_audio_params has settled (its valid bits).
+    static int FillAudio(void* handle, const BaleDemuxTrack& track, uint32_t index, const AVFormatContext* context,
+        AVCodecParameters* par, int& reason)
     {
         reason = BadValue;
         if (track.sample_rate > INT_MAX || track.channels > INT_MAX || track.bits_per_coded_sample > INT_MAX ||
@@ -463,38 +468,74 @@ private:
         {
             return AVERROR_INVALIDDATA;
         }
-        par->sample_rate = static_cast<int>(track.sample_rate);
-        int channels = static_cast<int>(track.channels);
-        if (track.channel_mask != 0)
+
+        auto audioParams = BaleDemuxExports::Get().audioParams;
+        reason = NoAudioParams;
+        if (!audioParams) return AVERROR(ENOSYS);
+        BaleDemuxAudioParams params{};
+        params.struct_size = sizeof(BaleDemuxAudioParams);
+        reason = DemuxCall;
+        int32_t result = audioParams(handle, index, &params);
+        if (result < 0) return ErrorFor(result);
+        const uint32_t valid = params.valid;
+        reason = BadValue;
+        if (params.sample_rate > INT_MAX || params.channels > INT_MAX || params.bits_per_raw_sample > INT_MAX ||
+            params.bits_per_coded_sample > INT_MAX || params.frame_size > INT_MAX || params.bit_rate > INT64_MAX)
         {
-            if (av_channel_layout_from_mask(&par->ch_layout, track.channel_mask) < 0 ||
-                (channels > 0 && par->ch_layout.nb_channels != channels))
-            {
-                av_channel_layout_uninit(&par->ch_layout);
-            }
+            return AVERROR_INVALIDDATA;
         }
-        if (par->ch_layout.nb_channels == 0 && channels > 0) av_channel_layout_default(&par->ch_layout, channels);
-        par->bits_per_coded_sample = static_cast<int>(track.bits_per_coded_sample);
+
+        // The frames may say more than the track, e.g. E-AC-3 in an AC-3 track.
+        AVCodecID codecId = (valid & BALE_AP_CODEC) ? BaleDemux::CodecIdFor(params.codec) : AV_CODEC_ID_NONE;
+        if (codecId != AV_CODEC_ID_NONE) par->codec_id = codecId;
+        if (par->codec_id == AV_CODEC_ID_AAC)
+        {
+            // FFmpeg makes up a config for Matroska AAC without one; the wrapper would take it for ADTS.
+            bool noConfig = par->extradata_size == 0 && av_match_name("matroska", context->iformat->name);
+            reason = AacUnsettled;
+            if (noConfig || !(valid & BALE_AP_SAMPLE_RATE)) return AVERROR_INVALIDDATA;
+        }
+
+        if (valid & BALE_AP_PROFILE) par->profile = params.profile;
+        par->sample_rate = static_cast<int>((valid & BALE_AP_SAMPLE_RATE) ? params.sample_rate : track.sample_rate);
+        if (valid & BALE_AP_BIT_RATE) par->bit_rate = static_cast<int64_t>(params.bit_rate);
+        SetChannelLayout(par, static_cast<int>((valid & BALE_AP_CHANNELS) ? params.channels : track.channels),
+            (valid & BALE_AP_CHANNEL_MASK) ? params.channel_mask : track.channel_mask, (valid & BALE_AP_CHANNEL_MASK) != 0);
+        par->bits_per_coded_sample = static_cast<int>((valid & BALE_AP_BITS_PER_CODED_SAMPLE) ? params.bits_per_coded_sample
+            : track.bits_per_coded_sample);
         if (par->bits_per_coded_sample == 0) par->bits_per_coded_sample = av_get_bits_per_sample(par->codec_id);
         par->block_align = static_cast<int>(track.block_align);
-        par->frame_size = static_cast<int>(track.frame_size);
+        par->frame_size = static_cast<int>(params.frame_size); // 0 where FFmpeg has none, whatever the track says
         par->initial_padding = static_cast<int>(track.initial_padding);
         par->trailing_padding = static_cast<int>(track.trailing_padding);
         par->seek_preroll = static_cast<int>(track.seek_preroll);
 
-        ApplyDemuxAudioParams(par);
-
-        if (par->bits_per_raw_sample == 0) par->bits_per_raw_sample = RawSampleBits(par);
+        par->bits_per_raw_sample = (valid & BALE_AP_BITS_PER_RAW_SAMPLE) ? static_cast<int>(params.bits_per_raw_sample) : RawSampleBits(par);
         par->format = SampleFormat(par);
         reason = AudioValues;
         return par->sample_rate > 0 && par->ch_layout.nb_channels > 0 ? 0 : AVERROR_INVALIDDATA;
     }
 
-    // Where bale_demux_audio_params plugs in once Bale exports it: it overwrites the container's values with the
-    // bitstream's (profile, sample rate, layout, bit depths, bit rate, frame size) before the sample format is
-    // derived. Until then the profile stays AV_PROFILE_UNKNOWN.
-    static void ApplyDemuxAudioParams(AVCodecParameters*)
+    // countOnly: a mask of 0 is known to mean no positions (FFmpeg's unspecified order), not "not stated".
+    static void SetChannelLayout(AVCodecParameters* par, int channels, uint64_t mask, bool countOnly)
     {
+        if (mask != 0)
+        {
+            if (av_channel_layout_from_mask(&par->ch_layout, mask) < 0 || (channels > 0 && par->ch_layout.nb_channels != channels))
+            {
+                av_channel_layout_uninit(&par->ch_layout);
+            }
+        }
+        if (par->ch_layout.nb_channels != 0 || channels <= 0) return;
+        if (mask == 0 && countOnly)
+        {
+            par->ch_layout.order = AV_CHANNEL_ORDER_UNSPEC;
+            par->ch_layout.nb_channels = channels;
+        }
+        else
+        {
+            av_channel_layout_default(&par->ch_layout, channels);
+        }
     }
 
     // bits_per_raw_sample as FFmpeg's decoder sets it, from the codec configuration where that states it; 0 = unknown

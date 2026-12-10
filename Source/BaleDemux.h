@@ -23,6 +23,7 @@ static_assert(sizeof(BaleDemuxIo) == BALE_DEMUX_IO_SIZE_1, "BaleDemuxIo must mat
 static_assert(sizeof(BaleDemuxConfig) == BALE_DEMUX_CONFIG_SIZE_1, "BaleDemuxConfig must match ABI 1");
 static_assert(sizeof(BaleDemuxFormat) == BALE_DEMUX_FORMAT_SIZE_1, "BaleDemuxFormat must match ABI 1");
 static_assert(sizeof(BaleDemuxTrack) == BALE_DEMUX_TRACK_SIZE_1, "BaleDemuxTrack must match ABI 1");
+static_assert(sizeof(BaleDemuxAudioParams) == BALE_DEMUX_AUDIO_PARAMS_SIZE_1, "BaleDemuxAudioParams must match ABI 1");
 static_assert(sizeof(BaleDemuxChapter) == BALE_DEMUX_CHAPTER_SIZE_1, "BaleDemuxChapter must match ABI 1");
 static_assert(sizeof(BaleDemuxPacket) == BALE_DEMUX_PACKET_SIZE_1, "BaleDemuxPacket must match ABI 1");
 static_assert(sizeof(BaleDemuxStats) == BALE_DEMUX_STATS_SIZE_1, "BaleDemuxStats must match ABI 1");
@@ -57,7 +58,7 @@ static_assert(offsetof(BaleDemuxTrack, attachment_size) == 160, "BaleDemuxTrack 
 //    1 stream count (nb_streams)    2 start_time (us)    3 duration (us)    4 chapter count
 //    5 chapter start (ns)           6 chapter end (ns; ours NOPTS = until the next one, counted expected)
 //    7 chapter title (CRC-32 of the UTF-8 bytes, 0 = none or empty; so are 8 and 20 to 22)
-//    8 format title
+//    8 format title (ours none: counted expected)
 //   10 kind (codec_type)           11 codec (codec_id)    12 time base num    13 time base den
 //   14 extradata size              15 extradata CRC-32    16 start_time      17 duration (stream time base)
 //   18 disposition (the bits bale_demux_track states)     19 language (3 bytes packed, 0 = none/und)
@@ -74,6 +75,7 @@ struct BaleDemuxExports
     decltype(&bale_demux_chapter) chapter = nullptr;
     decltype(&bale_demux_container_video) containerVideo = nullptr;
     decltype(&bale_demux_video_params) videoParams = nullptr;
+    decltype(&bale_demux_audio_params) audioParams = nullptr; // later addition to ABI 1: may be missing
     decltype(&bale_demux_set_discard) setDiscard = nullptr;
     decltype(&bale_demux_read_packet) readPacket = nullptr;
     decltype(&bale_demux_seek) seek = nullptr;
@@ -102,6 +104,7 @@ struct BaleDemuxExports
             api.chapter = reinterpret_cast<decltype(api.chapter)>(GetProcAddress(module, "bale_demux_chapter"));
             api.containerVideo = reinterpret_cast<decltype(api.containerVideo)>(GetProcAddress(module, "bale_demux_container_video"));
             api.videoParams = reinterpret_cast<decltype(api.videoParams)>(GetProcAddress(module, "bale_demux_video_params"));
+            api.audioParams = reinterpret_cast<decltype(api.audioParams)>(GetProcAddress(module, "bale_demux_audio_params"));
             api.setDiscard = reinterpret_cast<decltype(api.setDiscard)>(GetProcAddress(module, "bale_demux_set_discard"));
             api.readPacket = reinterpret_cast<decltype(api.readPacket)>(GetProcAddress(module, "bale_demux_read_packet"));
             api.seek = reinterpret_cast<decltype(api.seek)>(GetProcAddress(module, "bale_demux_seek"));
@@ -498,7 +501,8 @@ private:
         c.Check(-1, 2, format.start_time, formatCtx->start_time);
         c.Check(-1, 3, format.duration, formatCtx->duration);
         c.Check(-1, 4, format.nb_chapters, formatCtx->nb_chapters);
-        c.Check(-1, 8, TextCrc(format.title), TagCrc(formatCtx->metadata, "title"));
+        // FFmpeg also takes a title from the file's Tags, which bale_demux does not read.
+        c.Check(-1, 8, TextCrc(format.title), TagCrc(formatCtx->metadata, "title"), !format.title);
         unsigned count = (std::min)(format.nb_chapters, formatCtx->nb_chapters);
         const AVRational ns = { 1, 1000000000 };
         for (unsigned i = 0; i < count; i++)

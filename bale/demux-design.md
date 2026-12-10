@@ -70,7 +70,8 @@ it only on their first frame would lose their track, so the builder fills it and
 - an audio or video codec we can't map (cover art excluded);
 - an audio track with no sample rate or channel count from either source;
 - an AAC track where `bale_demux_audio_params` leaves the sample rate unsettled (implicit SBR). FFmpeg learns
-  it by decoding, and guessing wrong breaks the declared type. Rare, so falling back beats decoding here.
+  it by decoding, and guessing wrong breaks the declared type. Rare, so falling back beats decoding here;
+- a Matroska AAC track without a config: FFmpeg makes one up, the wrapper would take the track for ADTS.
 
 A track with no packet in the probe window keeps its container values, as with FFmpeg, and fails nothing.
 
@@ -108,10 +109,10 @@ continues.
 
 ## Before `=2` is coded: open questions
 
-1. **Audio parameters.** Agreed with Bale: `bale_demux_audio_params` (additive, ABI stays 1; missing export =
+1. **Audio parameters.** Done: `bale_demux_audio_params` (additive, ABI stays 1; missing export =
    fall back) gives codec, profile, sample rate, channels, channel mask, bit depths, bit rate and frame size with
-   a `valid` mask, aiming at FFmpeg 9.1's `codecpar` after `find_stream_info`. Until it exists **no shadow
-   compares them**.
+   a `valid` mask, aiming at FFmpeg 9.1's `codecpar` after `find_stream_info`. The builder uses it from bale.134 on;
+   its shadow run is next.
 2. **Video parameters from the demuxer.** The codecpar shadow feeds the parser FFmpeg's own container values,
    so `bale_demux_video_params` itself is not yet compared.
 3. **Default tracks.** `av_find_best_stream` ranks by disposition, then internal probe counters that a built
