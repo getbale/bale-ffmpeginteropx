@@ -1665,7 +1665,7 @@ Limits:
 - A seek lands on the last keyframe at or before the target. A range (min, max) can't be stated, so a forward fast
   seek may land before its minimum.
 
-Console (2.1.0-bale.138, Xbox Series X, HLS in fMP4): H.264 + AC-3 and HEVC + AAC 5.1 play; resume, eight seeks made
+Console (2.1.0-bale.138, Xbox Series X, HLS in fMP4): H.264 + AC-3 and HEVC + AAC 5.1 play; resume, six seeks made
 by the app and a 15 s network outage passed without a stall; closing during a blocked read was back in the app in
 about 2.6 s, including the test's own status calls.
 
