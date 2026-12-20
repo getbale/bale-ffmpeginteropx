@@ -1659,11 +1659,15 @@ and no thread. The source's own queue comes on top of the wrapper's read-ahead.
 
 Limits:
 
-- Not tried on the console yet.
-- Audio that starts just before zero reaches Media Foundation with a negative time. What it does with that is
-  unverified here.
+- Audio packets that lie wholly before zero are not heard (AAC on the console: three packets, 64 ms; the first one
+  kept starts at +16.5 ms). Sound and picture stay in sync.
+- Not tried on the console: MPEG-TS (Annex B, ADTS), and a create call that fails on a real source.
 - A seek lands on the last keyframe at or before the target. A range (min, max) can't be stated, so a forward fast
   seek may land before its minimum.
+
+Console (2.1.0-bale.138, Xbox Series X, HLS in fMP4): H.264 + AC-3 and HEVC + AAC 5.1 play; resume, eight seeks made
+by the app and a 15 s network outage passed without a stall; closing during a blocked read was back in the app in
+about 2.6 s, including the test's own status calls.
 
 `bale/tests/packet-source/run.sh` tests the reader and the context on Linux with a scripted source and a real FFmpeg
 (`FFMPEG_PREFIX`), also under the address, undefined behaviour and thread sanitizers. These tests don't run in CI,
