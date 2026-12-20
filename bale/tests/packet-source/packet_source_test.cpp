@@ -107,10 +107,10 @@ struct Opened
     AVFormatContext* context = nullptr;
     int result = 0;
 
-    explicit Opened(std::vector<pks_track> tracks)
+    explicit Opened(std::vector<pks_track> tracks, int64_t landedUs = 10000000)
     {
         source.tracks = std::move(tracks);
-        source.info.landed_us = 10000000;
+        source.info.landed_us = landedUs;
         source.info.duration_us = 60000000;
         result = PacketSourceReader::Open(&api, &source, FakeVideoParams, reader, &context);
         CHECK(result >= 0);
@@ -200,6 +200,24 @@ static void TestAnnexBContext()
     CHECK(par->format == AV_SAMPLE_FMT_FLTP && par->frame_size == 1024 && par->profile == AV_PROFILE_UNKNOWN && par->bit_rate == 0);
     CHECK(av_find_best_stream(context, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0) == 0);
     CHECK(av_find_best_stream(context, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) == 1);
+}
+
+// The zero in microseconds and the first picture in ticks must not differ by the rounding of either.
+static void TestStartTimeRounding()
+{
+    ResetParser(BALE_PROFILE_H264_HIGH, 8);
+    auto video = H264();
+    video.start = 900030; // 10000333.33 us
+    for (int64_t landed : { 10000333, 10000334 })
+    {
+        Opened opened({ video }, landed);
+        REQUIRE(opened.context);
+        CHECK(opened.context->start_time == 10000333);
+    }
+    // A real difference stays.
+    Opened opened({ video }, 10000300);
+    REQUIRE(opened.context);
+    CHECK(opened.context->start_time == 10000300);
 }
 
 static void TestLengthPrefixedContext()
@@ -614,6 +632,8 @@ static void TestSeek()
 
     CHECK(seek(INT64_MIN, 1800000, 1800000) == 0 && source.seekTarget == 20000000 && source.seekTolerance == 0);
     CHECK(seek(INT64_MIN, 3003, INT64_MAX) == 0 && source.seekTarget == 33367); // 33366.67 us
+    // Never below the exact time, or a seek to a keyframe would land on the one before it: 333333.33 us.
+    CHECK(seek(INT64_MIN, 30000, INT64_MAX) == 0 && source.seekTarget == 333334);
     CHECK(seek(INT64_MIN, 1800000, 900000) == 0 && source.seekTarget == 10000000); // max before the target
     CHECK(seek(1700000, 1800000, INT64_MAX) == 0 && source.seekTarget == 20000000); // min doesn't change it
     CHECK(seek(INT64_MIN, -9000, INT64_MAX) == 0 && source.seekTarget == -100000);
@@ -628,7 +648,7 @@ static void TestSeek()
 
     log_.clear();
     opened.reader->Close();
-    CHECK(log_ == "Packet source: closed packets=0 errors=0 seeks=7 seek_errors=2\n");
+    CHECK(log_ == "Packet source: closed packets=0 errors=0 seeks=8 seek_errors=2\n");
 }
 
 static void TestParseAddress()
@@ -648,6 +668,7 @@ int main()
 {
     av_log_set_callback(Log);
     TestAnnexBContext();
+    TestStartTimeRounding();
     TestLengthPrefixedContext();
     TestHdrContext();
     TestAudioContexts();

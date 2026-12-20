@@ -132,8 +132,21 @@ private:
             seen = true;
             int error = AddStream(track, videoParams, context, failure);
             if (error < 0) return error;
+            if (track.kind == PKS_VIDEO) AlignStartTime(context->streams[i], context);
         }
         return 0;
+    }
+
+    // Where start_time is the video's start apart from rounding, makes it the value MediaSampleProvider's
+    // NotifyCreateSource computes from the stream. It then uses the precise start, and the first picture is at zero
+    // instead of a fraction of a microsecond before it.
+    static void AlignStartTime(const AVStream* video, AVFormatContext* context)
+    {
+        if (video->start_time == AV_NOPTS_VALUE) return;
+        double ticks100ns = av_q2d(video->time_base) * 10000000 * video->start_time;
+        if (ticks100ns >= 9e18 || ticks100ns <= -9e18) return;
+        int64_t start = static_cast<int64_t>(ticks100ns) / 10;
+        if (start - context->start_time >= -1 && start - context->start_time <= 1) context->start_time = start;
     }
 
     static int AddStream(const pks_track& track, VideoParams videoParams, AVFormatContext* context, Failure& failure)

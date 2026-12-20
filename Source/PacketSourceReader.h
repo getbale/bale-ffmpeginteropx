@@ -117,7 +117,8 @@ public:
         if (!handle) return AVERROR_EXIT;
         if (stream < 0 || static_cast<unsigned>(stream) >= context->nb_streams) return AVERROR(EINVAL);
         seeks++;
-        int64_t target = av_rescale_q((std::min)(ts, max), context->streams[stream]->time_base, AVRational{ 1, AV_TIME_BASE });
+        // Rounded up: below the exact time of a keyframe, the source would land on the one before it.
+        int64_t target = av_rescale_q_rnd((std::min)(ts, max), context->streams[stream]->time_base, AVRational{ 1, AV_TIME_BASE }, AV_ROUND_UP);
         int64_t landed = 0;
         int32_t result = api->seek(handle, target, 0, &landed);
         if (result == PKS_OK) return 0;
