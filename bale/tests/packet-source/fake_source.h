@@ -1,0 +1,216 @@
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <set>
+#include <vector>
+
+#include "packet_source.h"
+
+// A scripted packet source: hands out its tracks and then the queued steps, and counts every reference and token.
+
+struct FakeToken
+{
+    uint8_t* data = nullptr;
+    size_t size = 0;
+};
+
+// Tokens outlive their source, so they are counted here.
+struct FakeTokens
+{
+    std::mutex mutex;
+    std::set<void*> live;
+    int made = 0;
+    int freed = 0;
+    int wrongFrees = 0; // unknown or already freed
+
+    FakeToken* Make(size_t size)
+    {
+        auto token = new FakeToken;
+        token->size = size;
+        token->data = static_cast<uint8_t*>(::operator new(size + 64, std::align_val_t(64)));
+        for (size_t i = 0; i < size; i++) token->data[i] = static_cast<uint8_t>(i + 1);
+        memset(token->data + size, 0, 64);
+        std::lock_guard lock(mutex);
+        live.insert(token);
+        made++;
+        return token;
+    }
+
+    void Free(void* pointer)
+    {
+        std::lock_guard lock(mutex);
+        if (live.erase(pointer) == 0)
+        {
+            wrongFrees++;
+            return;
+        }
+        freed++;
+        auto token = static_cast<FakeToken*>(pointer);
+        ::operator delete(token->data, std::align_val_t(64));
+        delete token;
+    }
+
+    bool Balanced()
+    {
+        std::lock_guard lock(mutex);
+        return live.empty() && made == freed && wrongFrees == 0;
+    }
+
+    size_t Live()
+    {
+        std::lock_guard lock(mutex);
+        return live.size();
+    }
+};
+
+inline FakeTokens fakeTokens;
+
+struct FakeStep
+{
+    int32_t result = PKS_OK;
+    pks_packet packet{};
+    std::vector<uint8_t> newExtradata;
+};
+
+struct pks_source
+{
+    std::atomic<int> references{ 1 }; // the app's
+    pks_info info{};
+    int32_t openResult = PKS_OK;
+    int32_t trackResult = PKS_OK;
+    std::vector<pks_track> tracks;
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<FakeStep> steps; // a read waits while this is empty
+    std::vector<uint8_t> borrowed; // the last packet's new extradata, gone at the next call
+    bool interrupted = false;
+    bool cancelled = false;
+    int waiting = 0;
+
+    int32_t seekResult = PKS_OK;
+    int64_t seekTarget = 0;
+    uint64_t seekTolerance = 1;
+    int seekCalls = 0;
+
+    void Push(FakeStep step)
+    {
+        std::lock_guard lock(mutex);
+        steps.push_back(std::move(step));
+        changed.notify_all();
+    }
+
+    void PushResult(int32_t result)
+    {
+        FakeStep step;
+        step.result = result;
+        Push(std::move(step));
+    }
+
+    // A packet with a payload of `size` bytes (1, 2, 3, ...).
+    FakeStep Packet(uint32_t track, size_t size, int64_t pts)
+    {
+        FakeStep step;
+        auto token = fakeTokens.Make(size);
+        step.packet = { sizeof(pks_packet), track, PKS_KEY, pts, pts - 1, 10, token->data, size, token, nullptr, 0, {} };
+        return step;
+    }
+
+    void WaitForReader()
+    {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [this] { return waiting > 0; });
+    }
+};
+
+namespace fake
+{
+    inline int32_t WaitOpen(pks_source* source, pks_info* info)
+    {
+        if (source->openResult != PKS_OK) return source->openResult;
+        source->info.track_count = source->info.track_count ? source->info.track_count : static_cast<uint32_t>(source->tracks.size());
+        *info = source->info;
+        return PKS_OK;
+    }
+
+    inline int32_t Track(pks_source* source, uint32_t index, pks_track* track)
+    {
+        if (source->trackResult != PKS_OK) return source->trackResult;
+        if (index >= source->tracks.size() || track->struct_size != sizeof(pks_track)) return PKS_E_ARG;
+        *track = source->tracks[index];
+        return PKS_OK;
+    }
+
+    inline int32_t Read(pks_source* source, pks_packet* packet)
+    {
+        std::unique_lock lock(source->mutex);
+        if (packet->struct_size != sizeof(pks_packet)) return PKS_E_ARG;
+        source->waiting++;
+        source->changed.notify_all();
+        source->changed.wait(lock, [source] { return source->cancelled || source->interrupted || !source->steps.empty(); });
+        source->waiting--;
+        if (source->cancelled) return PKS_E_CANCELLED;
+        if (source->interrupted) return PKS_E_INTERRUPTED;
+        FakeStep step = std::move(source->steps.front());
+        source->steps.pop_front();
+        if (step.result != PKS_OK) return step.result;
+        source->borrowed = step.newExtradata;
+        *packet = step.packet;
+        if (!source->borrowed.empty())
+        {
+            packet->new_extradata = source->borrowed.data();
+            packet->new_extradata_size = source->borrowed.size();
+        }
+        return PKS_OK;
+    }
+
+    inline int32_t Seek(pks_source* source, int64_t target, uint64_t tolerance, int64_t* landed)
+    {
+        std::lock_guard lock(source->mutex);
+        source->seekCalls++;
+        source->seekTarget = target;
+        source->seekTolerance = tolerance;
+        if (source->cancelled) return PKS_E_CANCELLED;
+        if (source->seekResult == PKS_OK) *landed = target;
+        return source->seekResult;
+    }
+
+    inline void InterruptRead(pks_source* source, int32_t on)
+    {
+        std::lock_guard lock(source->mutex);
+        source->interrupted = on != 0;
+        source->changed.notify_all();
+    }
+
+    inline void Cancel(pks_source* source)
+    {
+        std::lock_guard lock(source->mutex);
+        source->cancelled = true;
+        source->changed.notify_all();
+    }
+
+    inline void Retain(pks_source* source) { source->references++; }
+    inline void Release(pks_source* source) { source->references--; }
+    inline void FreePacket(void* token) { fakeTokens.Free(token); }
+
+    inline pks_api Api()
+    {
+        pks_api api{};
+        api.struct_size = sizeof(pks_api);
+        api.version = 1;
+        api.wait_open = WaitOpen;
+        api.track = Track;
+        api.read = Read;
+        api.seek = Seek;
+        api.interrupt_read = InterruptRead;
+        api.cancel = Cancel;
+        api.retain = Retain;
+        api.release = Release;
+        api.free_packet = FreePacket;
+        return api;
+    }
+}
