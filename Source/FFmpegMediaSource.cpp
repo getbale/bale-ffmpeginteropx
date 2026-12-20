@@ -636,7 +636,7 @@ namespace winrt::FFmpegInteropX::implementation
             }
             else if (baleDemuxReader)
             {
-                m_pReader->SetBaleDemuxReader(baleDemuxReader);
+                m_pReader->SetPacketReader(baleDemuxReader);
             }
             else if (baleDemuxSession)
             {

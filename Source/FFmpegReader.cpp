@@ -21,7 +21,7 @@
 #include "StreamBuffer.h"
 #include "UncompressedSampleProvider.h"
 #include "BaleDemuxPackets.h"
-#include "BaleDemuxReader.h"
+#include "PacketReader.h"
 
 using namespace Concurrency;
 
@@ -42,24 +42,24 @@ void FFmpegReader::SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap)
     baleDemuxTap = std::move(tap);
 }
 
-void FFmpegReader::SetBaleDemuxReader(std::shared_ptr<BaleDemuxReader> reader)
+void FFmpegReader::SetPacketReader(std::shared_ptr<PacketReader> reader)
 {
     std::lock_guard demuxLock(demuxMutex);
-    baleDemuxReader = std::move(reader);
+    packetReader = std::move(reader);
 }
 
 int FFmpegReader::ReadFrame(AVPacket* avPacket)
 {
-    if (baleDemuxReader) return baleDemuxReader->Read(avFormatCtx, avPacket);
+    if (packetReader) return packetReader->Read(avFormatCtx, avPacket);
     return av_read_frame(avFormatCtx, avPacket);
 }
 
 int FFmpegReader::SeekFrame(int streamIndex, int64_t timestamp, int flags)
 {
-    if (baleDemuxReader)
+    if (packetReader)
     {
         bool backward = (flags & AVSEEK_FLAG_BACKWARD) != 0;
-        return baleDemuxReader->Seek(avFormatCtx, streamIndex, backward ? INT64_MIN : timestamp, timestamp,
+        return packetReader->Seek(avFormatCtx, streamIndex, backward ? INT64_MIN : timestamp, timestamp,
             backward ? timestamp : INT64_MAX, flags);
     }
     return av_seek_frame(avFormatCtx, streamIndex, timestamp, flags);
@@ -67,7 +67,7 @@ int FFmpegReader::SeekFrame(int streamIndex, int64_t timestamp, int flags)
 
 int FFmpegReader::SeekFile(int streamIndex, int64_t min, int64_t timestamp, int64_t max, int flags)
 {
-    if (baleDemuxReader) return baleDemuxReader->Seek(avFormatCtx, streamIndex, min, timestamp, max, flags);
+    if (packetReader) return packetReader->Seek(avFormatCtx, streamIndex, min, timestamp, max, flags);
     return avformat_seek_file(avFormatCtx, streamIndex, min, timestamp, max, flags);
 }
 
@@ -583,10 +583,9 @@ int FFmpegReader::ReadPacket()
 
     if (readResult < 0)
     {
-        // A failed read of the stream ends reading, as libavformat's pb->eof_reached does: the stream has its own
-        // retries, and each one here could wait for all of them with demuxMutex held. A seek starts again.
+        // A failed read of the stream ends reading (libavformat latches pb->eof_reached). A seek starts again.
         if (readResult == AVERROR_EOF || (avFormatCtx->pb && avFormatCtx->pb->eof_reached)
-            || (baleDemuxReader && readResult == AVERROR(EIO)))
+            || (packetReader && packetReader->EndsReading(readResult)))
         {
             DebugMessage(L"End of stream reached. Stop reading packets.\n");
             isEof = true;

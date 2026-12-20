@@ -15,6 +15,7 @@ extern "C"
 
 #include "BaleDemux.h"
 #include "BaleDemuxContext.h"
+#include "PacketReader.h"
 
 static_assert(BALE_DEMUX_PKT_KEY == AV_PKT_FLAG_KEY && BALE_DEMUX_PKT_CORRUPT == AV_PKT_FLAG_CORRUPT &&
     BALE_DEMUX_PKT_DISCARD == AV_PKT_FLAG_DISCARD, "BaleDemuxPacket.flags must be AV_PKT_FLAG_* values");
@@ -32,7 +33,7 @@ static_assert(BALE_DEMUX_PKT_KEY == AV_PKT_FLAG_KEY && BALE_DEMUX_PKT_CORRUPT ==
 //   Bale demux: playing streams=%d open_ms=%lld build_ms=%lld read_bytes=%llu
 //   Bale demux: fallback step=%d (%d)    (BaleDemux::OpenStep, then its code; libavformat opens the stream)
 //   Bale demux: closed packets=%lld errors=%lld seeks=%lld seek_errors=%lld resyncs=%u read_bytes=%llu
-class BaleDemuxReader
+class BaleDemuxReader : public PacketReader
 {
 public:
     // Opens `stream` and builds the context to play from. On success *context is for BaleDemuxContext::Free;
@@ -74,13 +75,12 @@ public:
         return nullptr;
     }
 
-    ~BaleDemuxReader()
+    ~BaleDemuxReader() override
     {
         Close();
     }
 
-    // av_read_frame for a blank packet: 0, or a negative AVERROR with the packet still blank.
-    int Read(AVFormatContext* context, AVPacket* packet)
+    int Read(AVFormatContext* context, AVPacket* packet) override
     {
         std::lock_guard lock(mutex);
         if (!session) return AVERROR_EXIT;
@@ -100,8 +100,7 @@ public:
         return 0;
     }
 
-    // avformat_seek_file: 0, or a negative AVERROR with the read position unchanged.
-    int Seek(AVFormatContext* context, int stream, int64_t min, int64_t ts, int64_t max, int flags)
+    int Seek(AVFormatContext* context, int stream, int64_t min, int64_t ts, int64_t max, int flags) override
     {
         std::lock_guard lock(mutex);
         if (!session) return AVERROR_EXIT;
@@ -113,6 +112,13 @@ public:
         if (result >= 0) return 0;
         seekErrors++;
         return BaleDemuxContext::ErrorFor(result);
+    }
+
+    // A failed read of the stream ends reading, as libavformat's pb->eof_reached does: the stream has its own
+    // retries, and each one here could wait for all of them with demuxMutex held.
+    bool EndsReading(int error) const override
+    {
+        return error == AVERROR(EIO);
     }
 
     // Destroys the handle and releases the stream, after a running Read or Seek has returned. Idempotent.

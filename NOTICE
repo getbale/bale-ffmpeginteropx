@@ -56,6 +56,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/GpuDecoderImagePool.h
              Source/GpuDecoderSampleProvider.h
              Source/GpuVideoDecoder.h
+             Source/PacketReader.h
              Source/rav1g.h (copied unchanged from rav1g; licence below)
              Source/av1_perf.h (copied unchanged from rav1g; licence below)
              Source/VideoFrameProcessor.h

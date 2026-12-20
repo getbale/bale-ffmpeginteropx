@@ -28,7 +28,7 @@ using namespace Concurrency;
 
 class StreamBuffer;
 class BaleDemuxPackets;
-class BaleDemuxReader;
+class PacketReader;
 
 class FFmpegReader
 {
@@ -46,8 +46,8 @@ public:
     HRESULT Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan currentPosition, bool allowFastSeek, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream, bool fastSeekBackwardOnly = false);
     // Bale: packet-level bale_demux shadow (BaleDemuxPackets.h); set under demuxMutex, nullptr detaches.
     void SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap);
-    // Bale: read and seek through bale_demux instead of libavformat (BaleDemuxReader.h); set before the first read.
-    void SetBaleDemuxReader(std::shared_ptr<BaleDemuxReader> reader);
+    // Read and seek through this instead of libavformat (PacketReader.h); set before the first read, never changed.
+    void SetPacketReader(std::shared_ptr<PacketReader> reader);
 
 private:
 
@@ -90,6 +90,6 @@ private:
     TimeSpan lastSeekActual { 0 };
     // Bale: under demuxMutex. Sees every packet av_read_frame returns and every demuxer seek.
     std::shared_ptr<BaleDemuxPackets> baleDemuxTap;
-    // Bale: under demuxMutex. When set, avFormatCtx has no demuxer, so libavformat must not read or seek it.
-    std::shared_ptr<BaleDemuxReader> baleDemuxReader;
+    // When set, avFormatCtx has no demuxer, so libavformat must not read or seek it.
+    std::shared_ptr<PacketReader> packetReader;
 };
