@@ -1664,8 +1664,6 @@ Limits:
   unverified here.
 - A seek lands on the last keyframe at or before the target. A range (min, max) can't be stated, so a forward fast
   seek may land before its minimum.
-- `rotation` is taken as clockwise, and the sample rate of AAC with an explicit HE-AAC config as the output rate, as
-  FFmpeg states it. The header leaves both open.
 
 `bale/tests/packet-source/run.sh` tests the reader and the context on Linux with a scripted source and a real FFmpeg
 (`FFMPEG_PREFIX`), also under the address, undefined behaviour and thread sanitizers. These tests don't run in CI,

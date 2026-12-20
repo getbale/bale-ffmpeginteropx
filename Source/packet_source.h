@@ -89,14 +89,14 @@ typedef struct pks_track {
     int64_t start; /* first queued packet */
     const uint8_t *extradata;
     uint64_t extradata_size;
-    uint32_t valid, width, height, fps_num, fps_den, sar_num, sar_den, field_order, rotation; /* degrees */
+    uint32_t valid, width, height, fps_num, fps_den, sar_num, sar_den, field_order, rotation; /* clockwise degrees for display */
     uint32_t primaries, transfer, matrix, full_range; /* CICP including unspecified 2, then independent boolean */
     uint16_t mastering_xy[8]; /* R,G,B,white x/y pairs in 0.00002 */
     uint32_t max_luminance, min_luminance; /* 0.0001 cd/m2 */
     uint32_t max_cll, max_fall; /* cd/m2 */
     const uint8_t *dolby_vision; /* raw container record */
     uint64_t dolby_vision_size;
-    uint32_t sample_rate, channels;
+    uint32_t sample_rate, channels; /* for explicit HE-AAC the output rate */
     uint64_t reserved[2];
 } pks_track;
 
