@@ -15,6 +15,7 @@
 
 class BaleDemuxPackets;
 class BaleDemuxReader;
+class PacketSourceReader;
 
 namespace winrt::FFmpegInteropX::implementation
 {
@@ -251,6 +252,8 @@ namespace winrt::FFmpegInteropX::implementation
         HRESULT CreateMediaStreamSource(hstring const& uri);
         HRESULT InitFFmpegContext();
         HRESULT OpenBaleDemux();
+        bool UsePacketSource() const;
+        HRESULT OpenPacketSource();
         MediaStreamSource CreateMediaStreamSource();
         MediaSource CreateMediaSource();
         std::shared_ptr<MediaSampleProvider> CreateAudioStream(AVStream* avStream, int index);
@@ -469,6 +472,15 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale (with bale_demux=2): set while avFormatCtx is the one BaleDemuxContext.h built, without a demuxer:
         // it must not reach avformat_find_stream_info or avformat_close_input.
         std::shared_ptr<BaleDemuxReader> baleDemuxReader;
+        // Bale (bale_packet_source_api, bale_packet_source): addresses of a pks_api and a pks_source the app keeps
+        // valid until the create call returns (packet_source.h); both or neither (0). It is read instead of the
+        // app's stream and of bale_demux. Never log them.
+        uintptr_t packetSourceApi = 0;
+        uintptr_t packetSource = 0;
+        // Set while avFormatCtx is the one PacketSourceContext.h built, without a demuxer, as with baleDemuxReader.
+        // Set at open and never reset: Close cancels it before it takes `mutex`, which a sample thread may hold in
+        // a blocked read.
+        std::shared_ptr<PacketSourceReader> packetSourceReader;
         int baleSwr = 0;
         // Bitmap subtitle stream (AVStream index) whose decoded rects go to bale_gpu's overlay
         // bound to bale_subtitle_sink (a token); -1/0 = none, the upstream ImageCue path.

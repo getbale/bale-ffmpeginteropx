@@ -21,7 +21,7 @@ rewriting those would touch most upstream files. Two new headers:
   same context next to libavformat's and compares the two, so the code that will play is what the shadow tests.
 - **`BaleDemuxReader.h`** is the packet source: `Read(context, packet)`, `Seek(context, stream, min, ts, max, flags)`.
 
-`FFmpegReader` gets an optional `BaleDemuxReader`. Its one `av_read_frame` and four seek calls go through
+`FFmpegReader` gets an optional `PacketReader`, the interface `BaleDemuxReader` implements. Its one `av_read_frame` and four seek calls go through
 three private functions that use it when set, else libavformat. Nothing else in the reader changes.
 
 ### Open

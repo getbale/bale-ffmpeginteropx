@@ -59,6 +59,7 @@ private:
     void FlushCodecsAndBuffers();
     bool CheckNeedsSleep(bool wasSleeping);
     int ReadFrame(AVPacket* avPacket);
+    void WaitInterrupted();
     int SeekFrame(int streamIndex, int64_t timestamp, int flags);
     int SeekFile(int streamIndex, int64_t min, int64_t timestamp, int64_t max, int flags);
 

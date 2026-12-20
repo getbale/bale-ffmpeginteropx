@@ -25,6 +25,7 @@
 #include "BaleDemuxContext.h"
 #include "BaleDemuxPackets.h"
 #include "BaleDemuxReader.h"
+#include "PacketSourceReader.h"
 #include "BaleStackTrace.h"
 #include "BalePcm.h"
 #include "BaleFlac.h"
@@ -225,13 +226,18 @@ namespace winrt::FFmpegInteropX::implementation
             avFormatCtx->interrupt_callback.opaque = this;
         }
 
+        // Bale: a packet source the app supplies, in place of libavformat and of the stream.
+        if (SUCCEEDED(hr) && UsePacketSource())
+        {
+            hr = OpenPacketSource();
+        }
         // Bale: bale_gpu's container demuxer in place of libavformat's.
-        if (SUCCEEDED(hr) && baleDemux == 2 && !config->IsFrameGrabber && !config->IsExternalSubtitleParser)
+        else if (SUCCEEDED(hr) && baleDemux == 2 && !config->IsFrameGrabber && !config->IsExternalSubtitleParser)
         {
             hr = OpenBaleDemux();
         }
 
-        if (SUCCEEDED(hr) && !baleDemuxReader)
+        if (SUCCEEDED(hr) && !baleDemuxReader && !packetSourceReader)
         {
             avFormatCtx->pb = avIOCtx;
             avFormatCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
@@ -321,6 +327,12 @@ namespace winrt::FFmpegInteropX::implementation
             avFormatCtx->interrupt_callback.opaque = this;
         }
 
+        // Bale: a packet source stands in for a seekable stream.
+        if (SUCCEEDED(hr) && UsePacketSource())
+        {
+            hr = E_INVALIDARG;
+        }
+
         if (SUCCEEDED(hr))
         {
             avFormatCtx->pb = avIOCtx;
@@ -378,6 +390,12 @@ namespace winrt::FFmpegInteropX::implementation
             // Register callback for fast dispose
             avFormatCtx->interrupt_callback.callback = IsShuttingDown;
             avFormatCtx->interrupt_callback.opaque = this;
+        }
+
+        // Bale: a packet source stands in for a stream, not for a URI.
+        if (SUCCEEDED(hr) && UsePacketSource())
+        {
+            hr = E_INVALIDARG;
         }
 
         if (SUCCEEDED(hr))
@@ -607,11 +625,32 @@ namespace winrt::FFmpegInteropX::implementation
         return S_OK;
     }
 
+    bool FFmpegMediaSource::UsePacketSource() const
+    {
+        return (packetSourceApi != 0 || packetSource != 0) && !config->IsFrameGrabber && !config->IsExternalSubtitleParser;
+    }
+
+    // Bale: replaces avFormatCtx by a context built from the app's packet source. There is no fallback: without it
+    // there is nothing to play.
+    HRESULT FFmpegMediaSource::OpenPacketSource()
+    {
+        if (packetSourceApi == 0 || packetSource == 0) return E_INVALIDARG;
+        avformat_free_context(avFormatCtx);
+        avFormatCtx = nullptr;
+        av_dict_free(&avDict); // libavformat's options
+        int result = PacketSourceReader::Open(reinterpret_cast<const pks_api*>(packetSourceApi),
+            reinterpret_cast<pks_source*>(packetSource), BaleCodecParExports::Get().video, packetSourceReader, &avFormatCtx);
+        if (result >= 0) return S_OK;
+        if (result == AVERROR(EINVAL)) return E_INVALIDARG;
+        if (result == AVERROR(ENOMEM)) return E_OUTOFMEMORY;
+        return result == AVERROR_EXIT ? E_ABORT : E_FAIL;
+    }
+
     HRESULT FFmpegMediaSource::InitFFmpegContext()
     {
         HRESULT hr = S_OK;
 
-        if (SUCCEEDED(hr) && !baleDemuxReader)
+        if (SUCCEEDED(hr) && !baleDemuxReader && !packetSourceReader)
         {
             if (avformat_find_stream_info(avFormatCtx, NULL) < 0)
             {
@@ -621,7 +660,7 @@ namespace winrt::FFmpegInteropX::implementation
 
         // Bale: shadow comparison of bale_gpu's container demuxer; libavformat keeps demuxing.
         std::unique_ptr<BaleDemux::Session> baleDemuxSession;
-        if (SUCCEEDED(hr) && baleDemux == 1)
+        if (SUCCEEDED(hr) && baleDemux == 1 && !packetSourceReader)
         {
             BaleDemux::Shadow(avFormatCtx, fileStreamData.get(), baleDemuxSource, baleDemuxFormats,
                 baleDemuxPackets > 0 ? &baleDemuxSession : nullptr, config->Subtitles().UseEmbeddedSubtitleFonts());
@@ -633,6 +672,10 @@ namespace winrt::FFmpegInteropX::implementation
             if (m_pReader == nullptr)
             {
                 hr = E_OUTOFMEMORY;
+            }
+            else if (packetSourceReader)
+            {
+                m_pReader->SetPacketReader(packetSourceReader);
             }
             else if (baleDemuxReader)
             {
@@ -2327,8 +2370,10 @@ namespace winrt::FFmpegInteropX::implementation
     void FFmpegMediaSource::Close(bool onMediaSourceClosed)
     {
         isShuttingDown = true;
-        // Bale: a GPU decoder waiting for an output image may hold `mutex` on the sample thread.
+        // Bale: a GPU decoder waiting for an output image may hold `mutex` on the sample thread. So may a read of a
+        // packet source that waits for data.
         CancelGpuDecoderWaits();
+        if (packetSourceReader) packetSourceReader->Cancel();
         std::lock_guard lock(mutex);
 
 
@@ -2406,6 +2451,12 @@ namespace winrt::FFmpegInteropX::implementation
             // built for bale_demux has no demuxer: avformat_close_input would close one that was never opened.
             baleDemuxReader->Close();
             baleDemuxReader = nullptr;
+            BaleDemuxContext::Free(&avFormatCtx);
+        }
+        if (packetSourceReader)
+        {
+            // Bale: as above. The pointer stays, because another Close may be reading it.
+            packetSourceReader->Close();
             BaleDemuxContext::Free(&avFormatCtx);
         }
 
@@ -3040,6 +3091,14 @@ namespace winrt::FFmpegInteropX::implementation
         if (key.rfind("bale_", 0) != 0)
         {
             return false;
+        }
+
+        // Addresses, which don't fit the numbers below.
+        if (key == "bale_packet_source_api" || key == "bale_packet_source")
+        {
+            auto& address = key == "bale_packet_source" ? packetSource : packetSourceApi;
+            if (!PacketSourceReader::ParseAddress(StringUtils::PlatformStringToUtf8String(value), address)) hr = E_INVALIDARG;
+            return true;
         }
 
         int* target = nullptr;

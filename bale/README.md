@@ -1590,6 +1590,87 @@ Limits:
 
 No payload is copied and no thread added. Not run on the console yet.
 
+## Packet source option (bale_packet_source)
+
+The app can hand the wrapper a ready packet source: a C function table and an object behind it, as
+`Source/packet_source.h` describes. The wrapper reads and seeks it instead of libavformat; libavcodec and the
+system decoders work as before. `Source/PacketSourceReader.h` is the reader, `Source/PacketSourceContext.h` builds
+the `AVFormatContext` the sample providers need.
+
+- `bale_packet_source_api`: the address of the `pks_api` table.
+- `bale_packet_source`: the address of the `pks_source` object.
+
+Both are decimal, 1 to 20 digits, not zero. Only one of them, zero or anything else fails with `E_INVALIDARG`.
+Unset = upstream behaviour. The values are never logged.
+
+They apply to a create call with an `IRandomAccessStream`. The stream may be an empty placeholder: it is never read.
+`bale_demux` and libavformat options are ignored. With a URI or a forward-only stream the call fails with
+`E_INVALIDARG`. The frame grabber and external subtitle files ignore the keys. There is no fallback to libavformat:
+when the source can't be used, the create call fails (`E_INVALIDARG`, `E_OUTOFMEMORY`, `E_ABORT` for a cancelled
+source, else `E_FAIL`).
+
+Ownership:
+
+- The app calls `wait_open` first; the wrapper calls it again for its result, and would wait if the app hadn't.
+- The app keeps its reference until the create call returns. The wrapper takes its own, and gives it back when the
+  media source closes or the open fails. The app may drop its own after that.
+- Packets can outlive the media source and the object. The library with the table stays loaded until they are freed.
+
+Tracks: at most one video track (H.264 or HEVC, Annex B or length-prefixed) and one audio track (AAC, AC-3, E-AC-3);
+anything else fails the open. Video needs its parameter sets in the extradata, in the form `packaging` states:
+`bale_codecpar_video` (bale_gpu.dll) derives profile, size and pixel format from them. AAC needs a config, or ADTS
+packets and no extradata.
+
+The player's zero is the first keyframe (`landed_us`), not the start of the earliest track.
+
+Results of a read:
+
+| result | effect |
+|---|---|
+| `PKS_END`, `PKS_END_EMPTY` | end of the stream |
+| `PKS_E_DATA` | retried, counted against `SkipErrors` |
+| `PKS_E_INTERRUPTED` | nothing: a seek interrupted the read, and the packet comes with the next one |
+| any other | ends reading until a seek |
+
+A seek interrupts a read that waits for data. One that fails (`PKS_E_NOT_LISTED` or another error) keeps the
+buffered packets. Closing the media source cancels the source first, so it doesn't wait for a blocked read.
+
+    Packet source: opened streams=%d landed_us=%lld duration_us=%lld
+    Packet source: open failed step=%d stream=%d (%d)
+    Packet source: closed packets=%lld errors=%lld seeks=%lld seek_errors=%lld
+
+Steps, and the code after them (0 where none is named; stream is -1 outside a track):
+
+| step | meaning | code |
+|---|---|---|
+| 1 | null, too small or incomplete table, not version 1, or no object | |
+| 2 | `wait_open` failed | `PKS_*` |
+| 3 | `track` failed | `PKS_*` |
+| 4 | no track, or a second one of a kind | number of tracks |
+| 5 | unknown kind, codec or packaging, time base out of range, or no `landed_us` | |
+| 6 | extradata missing or not in the stated form | |
+| 7 | no profile, size or pixel format | `bale_codecpar_video`'s result, 0 without bale_gpu.dll |
+| 8 | audio without sample rate or channels | |
+| 9 | FFmpeg has neither the hls nor the mpegts input format (only the name is used) | |
+| 10 | out of memory | |
+
+Sized for the console's memory and slow idle RAM copies (3328 MiB per app, copies 3.6-4x slower): no payload copy
+and no thread. The source's own queue comes on top of the wrapper's read-ahead.
+
+Limits:
+
+- Not tried on the console yet.
+- Audio that starts just before zero reaches Media Foundation with a negative time. What it does with that is
+  unverified here.
+- A seek lands on the last keyframe at or before the target. A range (min, max) can't be stated, so a forward fast
+  seek may land before its minimum.
+- `rotation` is taken as clockwise, and the sample rate of AAC with an explicit HE-AAC config as the output rate, as
+  FFmpeg states it. The header leaves both open.
+
+`bale/tests/packet-source/run.sh` tests the reader and the context on Linux with a scripted source and a real FFmpeg
+(`FFMPEG_PREFIX`), also under the address, undefined behaviour and thread sanitizers. These tests don't run in CI,
+and they don't cover `FFmpegReader` or the media source.
+
 ## DVD subtitle decoder in bale_gpu
 
 `bale_sub_dvd_decoder=1` (0..1, unset/0 = FFmpeg's `dvdsub` decoder, as upstream) decodes DVD

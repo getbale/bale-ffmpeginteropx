@@ -1,4 +1,5 @@
 #pragma once
+#include <cerrno>
 #include <cstdint>
 
 extern "C"
@@ -11,6 +12,9 @@ extern "C"
 class PacketReader
 {
 public:
+    // Read's result when Interrupt ended it: no packet was taken, and nothing is wrong.
+    static constexpr int Interrupted = AVERROR(EINTR);
+
     virtual ~PacketReader() = default;
 
     // av_read_frame for a blank packet: 0, or a negative AVERROR with the packet still blank.
@@ -20,4 +24,7 @@ public:
     // Whether this Read error ends reading until a seek, as AVERROR_EOF always does. The others are retried,
     // counted against SkipErrors.
     virtual bool EndsReading(int error) const = 0;
+    // Makes a running Read and the later ones return Interrupted, until it is taken off. From any thread, doesn't
+    // block. Without an implementation, a running Read has to return by itself.
+    virtual void Interrupt(bool) {}
 };

@@ -57,11 +57,14 @@ Modifications by the Bale project, starting from upstream commit
              Source/GpuDecoderSampleProvider.h
              Source/GpuVideoDecoder.h
              Source/PacketReader.h
+             Source/PacketSourceContext.h
+             Source/PacketSourceReader.h
+             Source/packet_source.h (interface header of a packet source the app supplies)
              Source/rav1g.h (copied unchanged from rav1g; licence below)
              Source/av1_perf.h (copied unchanged from rav1g; licence below)
              Source/VideoFrameProcessor.h
              Source/VideoColorAttributes.h
-             bale/ (fork-owned build scripts, pins and documentation)
+             bale/ (fork-owned build scripts, pins, tests and documentation)
              .github/workflows/bale-wrapper.yml
              AGENTS.md (guide for coding agents)
   Modified:  Source/CompressedSampleProvider.cpp, Source/CompressedSampleProvider.h

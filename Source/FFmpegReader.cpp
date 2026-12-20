@@ -25,6 +25,36 @@
 
 using namespace Concurrency;
 
+namespace
+{
+    // Interrupts a PacketReader (may be null) until End or the end of the scope. Not for nested use.
+    class ReadInterrupt
+    {
+    public:
+        explicit ReadInterrupt(PacketReader* reader) : reader(reader)
+        {
+            if (reader) reader->Interrupt(true);
+        }
+
+        ~ReadInterrupt()
+        {
+            End();
+        }
+
+        void End()
+        {
+            if (reader) reader->Interrupt(false);
+            reader = nullptr;
+        }
+
+        ReadInterrupt(ReadInterrupt const&) = delete;
+        ReadInterrupt& operator=(ReadInterrupt const&) = delete;
+
+    private:
+        PacketReader* reader;
+    };
+}
+
 FFmpegReader::FFmpegReader(AVFormatContext* avFormatCtx, std::vector<shared_ptr<MediaSampleProvider>>* initProviders, MediaSourceConfig config)
     : avFormatCtx(avFormatCtx)
     , sampleProviders(initProviders)
@@ -166,9 +196,13 @@ void FFmpegReader::FlushCodecsAndBuffers()
 
 HRESULT FFmpegReader::Seek(TimeSpan position, TimeSpan& actualPosition, TimeSpan currentPosition, bool fastSeek, std::shared_ptr<MediaSampleProvider> videoStream, std::shared_ptr<MediaSampleProvider> audioStream, bool fastSeekBackwardOnly)
 {
+    // A read may wait for data for as long as the source allows, with demuxMutex held: end it. Nothing is lost, the
+    // next read gets its packet. Off again before this seek reads or seeks itself.
+    ReadInterrupt interrupt(packetReader.get());
     Stop();
 
     std::lock_guard demuxLock(demuxMutex);
+    interrupt.End();
     std::lock_guard lock(mutex);
 
     seekBackwardOnly = fastSeekBackwardOnly;
@@ -478,7 +512,7 @@ void FFmpegReader::ReadDataLoop()
     while (true)
     {
         // Read next packet
-        ReadPacket();
+        if (ReadPacket() == PacketReader::Interrupted) WaitInterrupted();
 
         // Lock and check result
         std::lock_guard lock(mutex);
@@ -563,6 +597,12 @@ bool FFmpegReader::CheckNeedsSleep(bool wasSleeping)
     return sleep;
 }
 
+// After an interrupted read, without any lock held: lets the seek that interrupted it take demuxMutex.
+void FFmpegReader::WaitInterrupted()
+{
+    if (packetReader) Sleep(1);
+}
+
 // Read the next packet from the stream and push it into the appropriate
 // sample provider
 int FFmpegReader::ReadPacket()
@@ -578,6 +618,12 @@ int FFmpegReader::ReadPacket()
     }
 
     auto ret = ReadFrame(avPacket);
+    if (packetReader && ret == PacketReader::Interrupted)
+    {
+        // Not a result: no packet was taken, and the next read goes on from here.
+        av_packet_free(&avPacket);
+        return ret;
+    }
     std::lock_guard lock(mutex);
     readResult = ret;
 
@@ -665,7 +711,7 @@ int FFmpegReader::ReadPacketForStream(StreamBuffer* buffer, const std::function<
             // A disabled stream's packets are dropped, so its buffer would never fill: let the
             // caller stop a read it no longer needs instead of reading to the end of the input.
             if (shouldStop && shouldStop()) return AVERROR_EXIT;
-            ReadPacket();
+            if (ReadPacket() == PacketReader::Interrupted) WaitInterrupted();
 
             if (!(buffer->IsEmpty()))
             {
