@@ -964,6 +964,18 @@ threaded swscale left 1080p non-4:2:0 CPU flat to +9% against bale.79 (the threa
 don't remove it; the conversion's wall time per frame is what they shorten, which matters only
 where one core can't keep up).
 
+Since bale.140 a seek (`BaleD3D11Upload::Flush`) puts the textures of the samples Media Foundation still
+holds back into the upload pool, oldest first (the pool hands out the newest, never shown, first), as the
+hardware and GPU decoder providers do; a new output size or format and teardown drop them (`Reset`). Before,
+each seek made a new set while MF kept the old one until the source closed: +58 MiB per skip at 4K H.264
+to 1080p, 194 -> 2404 MiB after 20 skips at 1080p HEVC 4:2:2 HDR10, then `CreateTexture2D` failed with
+E_OUTOFMEMORY. bale.139 capped the free pool at 32, below the 50 textures that HDR clip has in flight,
+and still grew ~20 MiB per skip; bale.140 has no cap (a texture is only created when the pool is empty).
+Log per seek: `Bale D3D11 upload flush: returned=N pooled=M created=C` (C flat over skips = nothing lost).
+Console (Bale 0.2.9032.254, bale.140), 40 skips each: ledger flat at 166 MiB (4K H.264) and 188 MiB
+(1080p HEVC HDR10, pooled=50 created=50); 24 skips, 593 screenshots: no mixed or stale picture; 45
+openings with 3 skips each: no failure, memory back to the same level after each block of 10.
+
 ## D3D12 video decode probe
 
 `bale_d3d12va_probe=1` (default 0) logs, for each hardware-decoded video stream at open, whether the
