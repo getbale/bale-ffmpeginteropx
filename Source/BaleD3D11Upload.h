@@ -241,6 +241,7 @@ public:
     // yet keeps them (and their textures) until the source closes: dropping our references instead left one
     // generation of textures per skip alive (+58 MiB per skip at 1080p NV12 on the console, until
     // CreateTexture2D failed with E_OUTOFMEMORY against the 3328 MiB app limit).
+    // created= in its log line counts the textures made so far: flat over skips means nothing is lost.
     // The returned textures go back oldest first, so the pool (last in, first out) hands out the newest ones,
     // never shown, before the oldest, which may be the picture still on screen.
     void Flush()
@@ -262,8 +263,8 @@ public:
         {
             ReturnToPool(std::move(tracked.texture));
         }
-        av_log(nullptr, AV_LOG_INFO, "Bale D3D11 upload flush: returned=%zu pooled=%zu.\n",
-            returned.size(), texturePool.PooledTextureCount());
+        av_log(nullptr, AV_LOG_INFO, "Bale D3D11 upload flush: returned=%zu pooled=%zu created=%u.\n",
+            returned.size(), texturePool.PooledTextureCount(), createdTextures);
     }
 
     // Teardown or a new output size/format: drops every reference; MF keeps what it still holds alive.
@@ -301,6 +302,7 @@ private:
             winrt::com_ptr<ID3D11Texture2D> texture;
             {
                 std::lock_guard lock(samplesMutex);
+                if (texturePool.PooledTextureCount() == 0) createdTextures++;
                 winrt::check_hresult(texturePool.GetUploadTexture(outputDesc.Width, outputDesc.Height, outputDesc.Format, bindFlags, miscFlags, texture));
             }
             BaleMemTrackTexture(texture.get(), BaleMemCategory::Dav1dUpload);
@@ -444,14 +446,13 @@ private:
         }
     }
 
-    // Caller holds samplesMutex. Beyond the cap a texture is released, so the free pool stays bounded whatever
-    // MF held at a seek: 32 covers the ~19 in flight measured at 24 fps with decode-ahead (1080p NV12: ~100 MiB).
+    // Caller holds samplesMutex. No cap: a texture is only created when the pool is empty, so the pool never holds
+    // more than were in flight at once. A cap below that (32 in bale.139) released textures MF still keeps, and
+    // their replacements grew the memory again (1080p HEVC 4:2:2 HDR10 through the stage has 50 in flight).
     void ReturnToPool(winrt::com_ptr<ID3D11Texture2D> texture)
     {
-        if (texturePool.PooledTextureCount() < MaxPooledTextures) texturePool.ReturnUploadTexture(std::move(texture));
+        texturePool.ReturnUploadTexture(std::move(texture));
     }
-
-    static constexpr size_t MaxPooledTextures = 32;
 
     winrt::com_ptr<ID3D11Device> device;
     winrt::com_ptr<ID3D11DeviceContext> context;
@@ -462,6 +463,7 @@ private:
     // Protected by samplesMutex; totals survive Flush, so each diagnostic is logged once per uploader.
     unsigned issuedSamples = 0;
     unsigned processedSamples = 0;
+    unsigned createdTextures = 0; // pooled output textures created (an empty pool at a request), since construction
     D3D11_TEXTURE2D_DESC outputDesc{}; // Pooled output size/format; only Width/Height/Format are used.
     std::array<winrt::com_ptr<ID3D11Texture2D>, 3> stagingTextures; // Staged path; producer-only.
     UINT stagingWidth = 0;
