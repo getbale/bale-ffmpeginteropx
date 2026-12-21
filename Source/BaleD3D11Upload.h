@@ -1,7 +1,9 @@
 #pragma once
 #include "pch.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <vector>
 #include "TexturePool.h"
 #include "BaleFilmGrain.h"
 #include "BaleMemoryLedger.h"
@@ -96,15 +98,15 @@ public:
 
     ~BaleD3D11Upload()
     {
-        Flush();
+        Reset();
     }
 
-    // Output size/format for the next sample; a change starts a new generation (Flush).
+    // Output size/format for the next sample; a change drops every texture (Reset).
     void SetOutput(UINT width, UINT height, DXGI_FORMAT format)
     {
         if (width != outputDesc.Width || height != outputDesc.Height || format != outputDesc.Format)
         {
-            Flush();
+            Reset();
             outputDesc = {};
             outputDesc.Width = width;
             outputDesc.Height = height;
@@ -234,9 +236,39 @@ public:
     // Producer-thread only (same serialization as the Create*Sample calls).
     BaleUploadTiming timing;
 
+    // A seek: takes the textures back from every sample MF still has and keeps them for the frames after it,
+    // as the hardware and GPU decoder providers do. MF never raises Processed for samples it dropped at a seek,
+    // yet keeps them (and their textures) until the source closes: dropping our references instead left one
+    // generation of textures per skip alive (+58 MiB per skip at 1080p NV12 on the console, until
+    // CreateTexture2D failed with E_OUTOFMEMORY against the 3328 MiB app limit).
+    // The returned textures go back oldest first, so the pool (last in, first out) hands out the newest ones,
+    // never shown, before the oldest, which may be the picture still on screen.
     void Flush()
     {
         // Serialized with frame production, not tied to the thread that created the handle.
+        DestroyGrain();
+        std::lock_guard lock(samplesMutex);
+        std::vector<TrackedSample> returned;
+        returned.reserve(trackedSamples.size());
+        for (auto& entry : trackedSamples)
+        {
+            DetachProcessed(entry.first, entry.second.token);
+            returned.push_back(std::move(entry.second));
+        }
+        trackedSamples.clear();
+        std::stable_sort(returned.begin(), returned.end(),
+            [](const TrackedSample& a, const TrackedSample& b) { return a.position < b.position; });
+        for (auto& tracked : returned)
+        {
+            ReturnToPool(std::move(tracked.texture));
+        }
+        av_log(nullptr, AV_LOG_INFO, "Bale D3D11 upload flush: returned=%zu pooled=%zu.\n",
+            returned.size(), texturePool.PooledTextureCount());
+    }
+
+    // Teardown or a new output size/format: drops every reference; MF keeps what it still holds alive.
+    void Reset()
+    {
         DestroyGrain();
         std::lock_guard lock(samplesMutex);
         for (auto& entry : trackedSamples)
@@ -244,9 +276,6 @@ public:
             DetachProcessed(entry.first, entry.second.token);
         }
         trackedSamples.clear();
-        // Some samples were decoded ahead but never issued; others may still be held by MF.
-        // Drop all old references, never recycle their textures into a new seek/size generation.
-        // MF's own surface references keep any in-flight textures alive until it is finished.
         texturePool.Clear();
         outputDesc = {};
     }
@@ -397,11 +426,11 @@ private:
             std::lock_guard lock(samplesMutex);
             auto native = sender.as<winrt::Windows::Foundation::IUnknown>();
             auto entry = trackedSamples.find(native);
-            if (entry == trackedSamples.end()) return; // Already flushed: never recycle across generations.
+            if (entry == trackedSamples.end()) return; // Already returned by Flush, or dropped by Reset.
             auto tracked = std::move(entry->second);
             trackedSamples.erase(entry); // Release tracking even if cleanup or pool allocation throws.
             DetachProcessed(native, tracked.token);
-            texturePool.ReturnUploadTexture(std::move(tracked.texture));
+            ReturnToPool(std::move(tracked.texture));
             if (++processedSamples <= 3)
             {
                 av_log(nullptr, AV_LOG_INFO, "Bale D3D11 upload Processed index=%u position_ms=%lld.\n",
@@ -414,6 +443,15 @@ private:
             LogProcessedFailure();
         }
     }
+
+    // Caller holds samplesMutex. Beyond the cap a texture is released, so the free pool stays bounded whatever
+    // MF held at a seek: 32 covers the ~19 in flight measured at 24 fps with decode-ahead (1080p NV12: ~100 MiB).
+    void ReturnToPool(winrt::com_ptr<ID3D11Texture2D> texture)
+    {
+        if (texturePool.PooledTextureCount() < MaxPooledTextures) texturePool.ReturnUploadTexture(std::move(texture));
+    }
+
+    static constexpr size_t MaxPooledTextures = 32;
 
     winrt::com_ptr<ID3D11Device> device;
     winrt::com_ptr<ID3D11DeviceContext> context;
