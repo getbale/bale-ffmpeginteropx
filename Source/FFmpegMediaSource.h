@@ -420,6 +420,8 @@ namespace winrt::FFmpegInteropX::implementation
         int baleSystemDecoderDolby = 0;
         // bale_system_decoder_dolby=2's decision for this file: -1 = not yet, 0 = FFmpeg, 1 = system decoder.
         int baleSystemDolbyForFile = -1;
+        // 1 = AC-3/E-AC-3 decoded by FFmpeg gets the system decoder's loudness (BaleDolbyLevel.h). 0 = FFmpeg's.
+        int baleDolbyLevelMatch = 0;
         // Bale (with bale_system_decoder_dolby): declare every AC-3/E-AC-3 track with one media type, so
         // bale_audio_switch_feed can switch between them without a Media Foundation switch (the E-AC-3
         // decoder also decodes AC-3). 1 = subtype E-AC-3 for AC-3 tracks too; 2 = also the largest

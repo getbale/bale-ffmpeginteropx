@@ -183,6 +183,7 @@ HRESULT UncompressedSampleProvider::FeedPacketToDecoder(int64_t& firstPacketPos)
             firstPacketPos = avPacket->pos;
         // Bale: parameter sets carried only in-band size the d3d11va pool (no-op unless it's sized from the stream).
         D3D11DecoderPoolSize::NoteInBandParameterSets(m_pAvCodecCtx, avPacket);
+        BeforeSendPacket(avPacket);
         int sendPacketResult = avcodec_send_packet(m_pAvCodecCtx, avPacket);
         if (sendPacketResult == AVERROR(EAGAIN))
         {

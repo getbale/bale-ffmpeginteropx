@@ -48,6 +48,8 @@ public:
     static constexpr HRESULT BaleFrameDropped = static_cast<HRESULT>(0x00042B01L);
     virtual HRESULT GetFrameFromFFmpegDecoder(AVFrame** avFrame, int64_t& framePts, int64_t& frameDuration, int64_t& firstPacketPos);
     virtual HRESULT FeedPacketToDecoder(int64_t& firstPacketPos);
+    // Bale: sees each packet just before FeedPacketToDecoder sends it to the decoder.
+    virtual void BeforeSendPacket(const AVPacket* packet) { UNREFERENCED_PARAMETER(packet); }
 
     void SetFFmpegFilters(winrt::hstring ffmpegFilters) override
     {

@@ -48,11 +48,17 @@ public:
     // Bale (bale_swr): 1 = convert in bale_gpu (bale_swr_* ABI 1) when it takes the conversion,
     // else swresample. Set before Initialize. 0 = swresample (upstream).
     int UseBaleSwr = 0;
+    // Bale (bale_dolby_level_match): 1 = an AC-3/E-AC-3 stream gets the system Dolby decoder's loudness
+    // (BaleDolbyLevel.h), chosen at its first packet. Set before Initialize. 0 = FFmpeg's defaults.
+    int DolbyLevelMatch = 0;
+    void BeforeSendPacket(const AVPacket* packet) override;
 
 
 private:
 
     static void free_resample_buffer(void* ptr);
+
+    int dolbyLevelPackets = 0; // packets looked at for bale_dolby_level_match; -1 once decided
 
     SwrContext* m_pSwrCtx = NULL;
     AVSampleFormat inSampleFormat = AVSampleFormat::AV_SAMPLE_FMT_NONE;

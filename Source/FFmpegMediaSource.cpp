@@ -2744,6 +2744,8 @@ namespace winrt::FFmpegInteropX::implementation
                 uncompressed = new UncompressedAudioSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index);
             }
             uncompressed->UniformPcm = balePcmUniformType;
+            uncompressed->DolbyLevelMatch = baleDolbyLevelMatch > 0 &&
+                (avAudioCodecCtx->codec_id == AV_CODEC_ID_AC3 || avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3) ? 1 : 0;
             uncompressed->UseBaleSwr = baleSwr;
             if (balePcmUniformType > 0)
             {
@@ -3176,6 +3178,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_debug_start_stack") { target = &baleDebugStartStack; minimum = 0; maximum = 64; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 2; }
+        else if (key == "bale_dolby_level_match") { target = &baleDolbyLevelMatch; minimum = 0; maximum = 1; }
         else if (key == "bale_start_repeat_guard") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 3; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }

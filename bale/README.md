@@ -1133,7 +1133,7 @@ Since bale.105 an E-AC-3 JOC track (FFmpeg profile `AV_PROFILE_EAC3_DDP_ATMOS`) 
 channel count with `=2` (the subtype is unchanged anyway); a switch between it and a Dolby track of
 another channel count then goes through Media Foundation. The open log adds `JOC, own count kept`.
 
-### Dolby decoder per file
+### Dolby decoder per file and FFmpeg's Dolby loudness
 
 `bale_system_decoder_dolby` (0..2, unset = 0 = FFmpeg decodes AC-3/E-AC-3, as upstream): 1 = every
 AC-3/E-AC-3 stream goes undecoded to the system decoder; 2 (bale.142) = as 1 when any audio stream
@@ -1144,6 +1144,22 @@ stream's `AudioStreamInfo.DecoderEngine` says which way it went (`SystemDecoder`
 `FFmpegSoftwareDecoder`); the open log adds `Bale audio: N Dolby stream(s), J E-AC-3 JOC: decoded by
 ...`. Limit: JOC is known only where the demuxer reports the profile; the packet-source and
 `bale_demux` routes don't, so with 2 such files are decoded by FFmpeg.
+
+`bale_dolby_level_match=1` (0..1, unset = FFmpeg's decoder defaults) makes FFmpeg's AC-3/E-AC-3
+decoder play at the system decoder's loudness. Bale measured (console against FFmpeg, 2026-12) that
+the system decoder plays a stream with a compression word (`compre=1`) as FFmpeg does with
+`target_level=-20` and `heavy_compr=1`, and one without as with `target_level=-31` (within 0.1 dB at
+four dialnorm values, both codecs); -20 without a compression word clips. `BaleDolbyLevel.h` reads
+`dialnorm` and `compre` from the first independent syncframe's bit stream information (positions from
+ATSC A/52, the AC-3 and Annex E layouts) of the stream's first packets (up to 16) and sets the two
+decoder options before that packet is decoded; `drc_scale` stays at its default. Output stays float
+and is not clipped in the wrapper (peaks around 1.03 are possible). Logs `Bale audio: Dolby stream N
+level match target_level=T heavy_compr=H (dialnorm -D dB, compr C)`, or `not applied` when no
+syncframe was found. Checked on Linux (`bale/tests/dolby-level/run.sh`): fields of AC-3 mono, 2.0
+and 5.1 and E-AC-3 2.0 and 5.1 frames at known dialnorm, a compression flag set by hand, a dependent
+substream before the independent one, rejected input; options set after the decoder opened give the
+same output as at open, and -31 lowers a dialnorm -27 stream by 4.0 dB. Not yet checked on the
+console.
 
 ### One media type for every decoded track (experiment)
 

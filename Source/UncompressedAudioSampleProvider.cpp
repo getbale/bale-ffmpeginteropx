@@ -26,6 +26,7 @@
 #include "AvCodecContextHelpers.h"
 #include "BaleSwr.h"
 #include "BaleAudioTap.h"
+#include "BaleDolbyLevel.h"
 
 extern "C"
 {
@@ -353,6 +354,25 @@ void UncompressedAudioSampleProvider::DestroyBaleSwr()
     }
     baleSwrAnchored = false;
     baleSwrEmittedFrames = 0;
+}
+
+// Bale (bale_dolby_level_match): the level options from the first independent syncframe, before the decoder
+// sees it. Decided once per stream.
+void UncompressedAudioSampleProvider::BeforeSendPacket(const AVPacket* packet)
+{
+    if (!DolbyLevelMatch || dolbyLevelPackets < 0 || !packet || !packet->data) return;
+    BaleDolbyLevel::Bsi bsi;
+    if (BaleDolbyLevel::ParseFirstIndependent(packet->data, static_cast<size_t>(packet->size), bsi))
+    {
+        BaleDolbyLevel::Apply(m_pAvCodecCtx, bsi, m_streamIndex);
+        dolbyLevelPackets = -1;
+    }
+    else if (++dolbyLevelPackets >= BaleDolbyLevel::MaxPackets)
+    {
+        av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d level match not applied (no syncframe in %d packets)\n",
+            m_streamIndex, BaleDolbyLevel::MaxPackets);
+        dolbyLevelPackets = -1;
+    }
 }
 
 void UncompressedAudioSampleProvider::Flush(bool flushBuffers)
