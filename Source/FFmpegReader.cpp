@@ -64,6 +64,7 @@ FFmpegReader::FFmpegReader(AVFormatContext* avFormatCtx, std::vector<shared_ptr<
 
 FFmpegReader::~FFmpegReader()
 {
+    DropPeekedPackets();
 }
 
 void FFmpegReader::SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap)
@@ -78,27 +79,76 @@ void FFmpegReader::SetPacketReader(std::shared_ptr<PacketReader> reader)
     packetReader = std::move(reader);
 }
 
+int FFmpegReader::PeekPackets(const std::function<bool(const AVPacket*)>& look, int maxPackets, int64_t maxBytes)
+{
+    std::lock_guard demuxLock(demuxMutex);
+    int64_t bytes = 0;
+    for (const auto packet : peekedPackets)
+    {
+        bytes += packet->size;
+        if (look(packet)) return 0;
+    }
+    while (static_cast<int>(peekedPackets.size()) < maxPackets && bytes < maxBytes)
+    {
+        AVPacket* packet = av_packet_alloc();
+        if (!packet) return AVERROR(ENOMEM);
+        int result = packetReader ? packetReader->Read(avFormatCtx, packet) : av_read_frame(avFormatCtx, packet);
+        if (result < 0)
+        {
+            av_packet_free(&packet);
+            return result;
+        }
+        peekedPackets.push_back(packet);
+        bytes += packet->size;
+        if (look(packet)) return 0;
+    }
+    return AVERROR(EAGAIN);
+}
+
+void FFmpegReader::DropPeekedPackets()
+{
+    for (auto packet : peekedPackets) av_packet_free(&packet);
+    peekedPackets.clear();
+}
+
 int FFmpegReader::ReadFrame(AVPacket* avPacket)
 {
+    if (!peekedPackets.empty())
+    {
+        AVPacket* packet = peekedPackets.front();
+        peekedPackets.pop_front();
+        av_packet_move_ref(avPacket, packet);
+        av_packet_free(&packet);
+        return 0;
+    }
     if (packetReader) return packetReader->Read(avFormatCtx, avPacket);
     return av_read_frame(avFormatCtx, avPacket);
 }
 
+// A seek that succeeded drops the packets PeekPackets kept: they are from before it.
 int FFmpegReader::SeekFrame(int streamIndex, int64_t timestamp, int flags)
 {
+    int result;
     if (packetReader)
     {
         bool backward = (flags & AVSEEK_FLAG_BACKWARD) != 0;
-        return packetReader->Seek(avFormatCtx, streamIndex, backward ? INT64_MIN : timestamp, timestamp,
+        result = packetReader->Seek(avFormatCtx, streamIndex, backward ? INT64_MIN : timestamp, timestamp,
             backward ? timestamp : INT64_MAX, flags);
     }
-    return av_seek_frame(avFormatCtx, streamIndex, timestamp, flags);
+    else
+    {
+        result = av_seek_frame(avFormatCtx, streamIndex, timestamp, flags);
+    }
+    if (result >= 0) DropPeekedPackets();
+    return result;
 }
 
 int FFmpegReader::SeekFile(int streamIndex, int64_t min, int64_t timestamp, int64_t max, int flags)
 {
-    if (packetReader) return packetReader->Seek(avFormatCtx, streamIndex, min, timestamp, max, flags);
-    return avformat_seek_file(avFormatCtx, streamIndex, min, timestamp, max, flags);
+    int result = packetReader ? packetReader->Seek(avFormatCtx, streamIndex, min, timestamp, max, flags)
+        : avformat_seek_file(avFormatCtx, streamIndex, min, timestamp, max, flags);
+    if (result >= 0) DropPeekedPackets();
+    return result;
 }
 
 void FFmpegReader::Start()

@@ -19,6 +19,7 @@
 #pragma once
 
 #include <agents.h>
+#include <deque>
 #include <functional>
 
 #include "MediaSourceConfig.h"
@@ -48,6 +49,11 @@ public:
     void SetBaleDemuxTap(std::shared_ptr<BaleDemuxPackets> tap);
     // Read and seek through this instead of libavformat (PacketReader.h); set before the first read, never changed.
     void SetPacketReader(std::shared_ptr<PacketReader> reader);
+    // Reads packets ahead without handing them to a stream, for a decision at open that needs the first packets
+    // (the reads after it return them first, in order; a seek drops them). `look` sees each one and returns true
+    // once it has seen enough. 0 then, AVERROR(EAGAIN) after maxPackets packets or maxBytes bytes, or the read's
+    // error. The packets read so far are kept in every case.
+    int PeekPackets(const std::function<bool(const AVPacket*)>& look, int maxPackets, int64_t maxBytes);
 
 private:
 
@@ -62,6 +68,7 @@ private:
     void WaitInterrupted();
     int SeekFrame(int streamIndex, int64_t timestamp, int flags);
     int SeekFile(int streamIndex, int64_t min, int64_t timestamp, int64_t max, int flags);
+    void DropPeekedPackets();
 
     AVFormatContext* avFormatCtx;
     std::vector<std::shared_ptr<MediaSampleProvider>>* sampleProviders{ nullptr };
@@ -93,4 +100,6 @@ private:
     std::shared_ptr<BaleDemuxPackets> baleDemuxTap;
     // When set, avFormatCtx has no demuxer, so libavformat must not read or seek it.
     std::shared_ptr<PacketReader> packetReader;
+    // PeekPackets' packets not yet read; under demuxMutex.
+    std::deque<AVPacket*> peekedPackets;
 };
