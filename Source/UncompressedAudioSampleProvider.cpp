@@ -343,6 +343,7 @@ UncompressedAudioSampleProvider::~UncompressedAudioSampleProvider()
     // Free 
     swr_free(&m_pSwrCtx);
     DestroyBaleSwr();
+    if (DolbyLevelMatch) dolbyLevel.LogChanges(m_streamIndex);
 }
 
 void UncompressedAudioSampleProvider::DestroyBaleSwr()
@@ -356,23 +357,12 @@ void UncompressedAudioSampleProvider::DestroyBaleSwr()
     baleSwrEmittedFrames = 0;
 }
 
-// Bale (bale_dolby_level_match): the level options from the first independent syncframe, before the decoder
-// sees it. Decided once per stream.
+// Bale (bale_dolby_level_match): the level options of each packet's first independent syncframe, before the
+// decoder sees it (BaleDolbyLevel.h).
 void UncompressedAudioSampleProvider::BeforeSendPacket(const AVPacket* packet)
 {
-    if (!DolbyLevelMatch || dolbyLevelPackets < 0 || !packet || !packet->data) return;
-    BaleDolbyLevel::Bsi bsi;
-    if (BaleDolbyLevel::ParseFirstIndependent(packet->data, static_cast<size_t>(packet->size), bsi))
-    {
-        BaleDolbyLevel::Apply(m_pAvCodecCtx, bsi, m_streamIndex);
-        dolbyLevelPackets = -1;
-    }
-    else if (++dolbyLevelPackets >= BaleDolbyLevel::MaxPackets)
-    {
-        av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d level match not applied (no syncframe in %d packets)\n",
-            m_streamIndex, BaleDolbyLevel::MaxPackets);
-        dolbyLevelPackets = -1;
-    }
+    if (!DolbyLevelMatch || !packet || !packet->data) return;
+    dolbyLevel.BeforePacket(m_pAvCodecCtx, packet->data, static_cast<size_t>(packet->size), m_streamIndex);
 }
 
 void UncompressedAudioSampleProvider::Flush(bool flushBuffers)

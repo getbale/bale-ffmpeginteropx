@@ -23,6 +23,12 @@ encode ac3-51-27.ac3 5.1 ac3 -27
 encode ac3-51-31.ac3 5.1 ac3 -31
 encode eac3-stereo-20.eac3 stereo eac3 -20
 encode eac3-51-27.eac3 5.1 eac3 -27
+# 4 s for the spliced compr sections
+for codec in ac3 eac3; do
+    "$FFMPEG_PREFIX/bin/ffmpeg" -hide_banner -loglevel error -y \
+        -f lavfi -i "sine=f=440:d=4:sample_rate=48000,volume=0.5,aformat=channel_layouts=stereo" \
+        -c:a "$codec" -dialnorm -31 "$out/$codec-stereo-31-long.$codec"
+done
 
 # For Eac3Joc.h: bit stream information with and without the optional fields, three sample rates.
 lavfi() {

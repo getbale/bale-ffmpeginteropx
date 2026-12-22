@@ -19,15 +19,21 @@ extern "C"
 //     -12; AC-3 and E-AC-3). -20 there would clip.
 // drc_scale stays at its default. Output stays float and is not clipped here (it may exceed 1.0 slightly).
 //
-// The choice needs compre from the first independent syncframe, so it is made at the first packet, before the
-// decoder sees it. Setting the options on the open decoder at that point gives the same output as setting them
-// at open (checked with FFmpeg 9.1's ac3 and eac3 decoders; neither is threaded).
+// The system decoder follows compre per syncframe, in both directions and without delay (Bale, console: an AC-3
+// 2.0 stream spliced from 3 s sections without and with compr played 0 / 11 / 0 / 11 dB above target_level=-31,
+// and the reverse order 11 / 0 / 11 / 0; a film whose first second has no compr and the rest has). So Follower
+// reads compre from each packet's first independent syncframe before the decoder sees it and changes the
+// options when it differs from the last packet's. Setting them on the open decoder gives the same output as
+// setting them at open, and a change between packets takes effect at the next packet (checked with FFmpeg 9.1's
+// ac3 and eac3 decoders, neither threaded; bale/tests/dolby-level). A packet with several syncframes follows its
+// first one. After a seek or switch the next packet decides again.
 //
 // The bitstream fields come from ATSC A/52 (AC-3 bsi; Annex E for E-AC-3), not from any decoder's source.
 //
 // Log (av_log INFO, numbers only):
 //   Bale audio: Dolby stream %d level match target_level=%d heavy_compr=%d (dialnorm -%d dB, compr %d)
 //   Bale audio: Dolby stream %d level match not applied (no syncframe in %d packets)
+//   Bale audio: Dolby stream %d level match changed %d time(s)            (at close, after a first choice)
 class BaleDolbyLevel
 {
 public:
@@ -76,20 +82,67 @@ public:
         return false;
     }
 
-    // Sets the decoder options for `bsi` on an open ac3/eac3 decoder. False when FFmpeg refused them.
-    static bool Apply(AVCodecContext* context, const Bsi& bsi, int stream)
+    // Sets the decoder options for `bsi` on an open ac3/eac3 decoder, logging them when `log`. False when FFmpeg
+    // refused them.
+    static bool Apply(AVCodecContext* context, const Bsi& bsi, int stream, bool log = true)
     {
         int targetLevel = bsi.compre ? -20 : -31;
         int heavy = bsi.compre ? 1 : 0;
         bool ok = av_opt_set_int(context, "target_level", targetLevel, AV_OPT_SEARCH_CHILDREN) >= 0 &&
             av_opt_set_int(context, "heavy_compr", heavy, AV_OPT_SEARCH_CHILDREN) >= 0;
+        if (!log && ok) return true;
         av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d level match target_level=%d heavy_compr=%d (dialnorm -%d dB, compr %d)%s\n",
             stream, targetLevel, heavy, bsi.dialnorm, bsi.compre ? 1 : 0, ok ? "" : " refused by the decoder");
         return ok;
     }
 
-    // At most this many packets are looked at for a syncframe; then the decoder keeps its defaults.
+    // At most this many packets are looked at for a first syncframe; then the decoder keeps its defaults.
     static constexpr int MaxPackets = 16;
+
+    // The options of one stream, kept in step with each packet's compre.
+    class Follower
+    {
+    public:
+        // Before `data` (a packet) goes to the decoder.
+        void BeforePacket(AVCodecContext* context, const uint8_t* data, size_t size, int stream)
+        {
+            if (packetsWithout < 0) return;
+            Bsi bsi;
+            if (!ParseFirstIndependent(data, size, bsi))
+            {
+                // Without a first choice: give up after MaxPackets. After one, the options stay as they are.
+                if (compre < 0 && ++packetsWithout >= MaxPackets)
+                {
+                    av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d level match not applied (no syncframe in %d packets)\n",
+                        stream, MaxPackets);
+                    packetsWithout = -1;
+                }
+                return;
+            }
+            int now = bsi.compre ? 1 : 0;
+            if (now == compre) return;
+            bool first = compre < 0;
+            if (Apply(context, bsi, stream, first))
+            {
+                if (!first) changes++;
+                compre = now;
+            }
+        }
+
+        // At close.
+        void LogChanges(int stream) const
+        {
+            if (compre < 0) return;
+            av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d level match changed %d time(s)\n", stream, changes);
+        }
+
+        int Changes() const { return changes; }
+
+    private:
+        int compre = -1;          // of the options set last; -1 = none yet
+        int changes = 0;
+        int packetsWithout = 0;   // packets without a syncframe before the first choice; -1 = given up
+    };
 
 private:
     struct BitReader

@@ -1157,8 +1157,9 @@ metadata, 48/44.1/32 kHz) an addbsi with the flag was inserted at every bit posi
 decoder (black box) reports the Atmos profile at exactly the positions where `Eac3Joc` reads the
 flag, and the complexity index reads back only at the real addbsie (bit 53, 72 and 82 for those
 layouts). Also: the flag in a dependent substream, AC-3 frames of each size skipped before one, a
-cleared flag, cut and invalid input. No real Atmos file was available on Linux: the console check of
-both sources against Atmos and plain films is Bale's.
+cleared flag, cut and invalid input. Console (Bale, bale.143): both sources agree on two Atmos films
+(JOC on track 1 in one, track 2 in the other) and on plain films, with `bale_demux` on and off; no
+`disagrees` line; openings without Atmos ready in 54-65 ms.
 
 `bale_dolby_level_match=1` (0..1, unset = FFmpeg's decoder defaults) makes FFmpeg's AC-3/E-AC-3
 decoder play at the system decoder's loudness. Bale measured (console against FFmpeg, 2026-12) that
@@ -1166,15 +1167,24 @@ the system decoder plays a stream with a compression word (`compre=1`) as FFmpeg
 `target_level=-20` and `heavy_compr=1`, and one without as with `target_level=-31` (within 0.1 dB at
 four dialnorm values, both codecs); -20 without a compression word clips. `BaleDolbyLevel.h` reads
 `dialnorm` and `compre` from the first independent syncframe's bit stream information (positions from
-ATSC A/52, the AC-3 and Annex E layouts) of the stream's first packets (up to 16) and sets the two
-decoder options before that packet is decoded; `drc_scale` stays at its default. Output stays float
+ATSC A/52, the AC-3 and Annex E layouts) of every packet and, since bale.144, sets the two decoder
+options before the packet is decoded whenever `compre` differs from the last packet's: the system
+decoder follows `compre` per syncframe in both directions (Bale, console: an AC-3 2.0 stream spliced
+from 3 s sections without and with compr played 0 / 11 / 0 / 11 dB above `target_level=-31`, the
+reverse order 11 / 0 / 11 / 0; a film whose first 31 frames, silence, have no compr played 11 dB too
+quiet with bale.142/143's choice per stream). A packet with several syncframes follows its first;
+after a seek or switch the next packet decides again. `drc_scale` stays at its default. Output stays float
 and is not clipped in the wrapper (peaks around 1.03 are possible). Logs `Bale audio: Dolby stream N
 level match target_level=T heavy_compr=H (dialnorm -D dB, compr C)`, or `not applied` when no
-syncframe was found. Checked on Linux (`bale/tests/dolby-level/run.sh`): fields of AC-3 mono, 2.0
+syncframe was found in the first 16 packets; at close `Bale audio: Dolby stream N level match changed K
+time(s)` (no line per change). Checked on Linux (`bale/tests/dolby-level/run.sh`): fields of AC-3 mono, 2.0
 and 5.1 and E-AC-3 2.0 and 5.1 frames at known dialnorm, a compression flag set by hand, a dependent
 substream before the independent one, rejected input; options set after the decoder opened give the
-same output as at open, and -31 lowers a dialnorm -27 stream by 4.0 dB. Not yet checked on the
-console.
+same output as at open, and -31 lowers a dialnorm -27 stream by 4.0 dB; a spliced AC-3 and E-AC-3
+2.0 stream (dialnorm -31, ~1 s sections without and with a compr word, both orders) decoded with
+the options changed per packet gives each section the level of the fixed options for its `compre`
+(within 0.05 dB, from the next packet on; the two differ by 11.0 dB) and counts 3 changes. Console
+(bale.143, choice per stream): within 0.2 dB of the system decoder wherever compr is constant.
 
 ### One media type for every decoded track (experiment)
 
