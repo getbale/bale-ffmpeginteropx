@@ -2501,6 +2501,33 @@ namespace winrt::FFmpegInteropX::implementation
     }
 
 
+    // Bale (bale_system_decoder_dolby): whether this file's AC-3/E-AC-3 streams go undecoded to the system decoder.
+    // 1 = always; 2 = only when any audio stream of the file is E-AC-3 JOC (Atmos), whose object metadata FFmpeg's
+    // decoder would drop. Decided once per file, so switching between its Dolby streams never changes decoder.
+    // Each stream's AudioStreamInfo.DecoderEngine tells the app which way it went.
+    bool FFmpegMediaSource::UseSystemDolbyDecoder()
+    {
+        if (baleSystemDecoderDolby != 2) return baleSystemDecoderDolby == 1;
+        if (baleSystemDolbyForFile < 0)
+        {
+            int dolby = 0;
+            int joc = 0;
+            for (unsigned i = 0; i < avFormatCtx->nb_streams; i++)
+            {
+                auto par = avFormatCtx->streams[i]->codecpar;
+                if (par->codec_id != AV_CODEC_ID_AC3 && par->codec_id != AV_CODEC_ID_EAC3) continue;
+                dolby++;
+#ifdef AV_PROFILE_EAC3_DDP_ATMOS
+                if (par->codec_id == AV_CODEC_ID_EAC3 && par->profile == AV_PROFILE_EAC3_DDP_ATMOS) joc++;
+#endif
+            }
+            baleSystemDolbyForFile = joc > 0 ? 1 : 0;
+            av_log(nullptr, AV_LOG_INFO, "Bale audio: %d Dolby stream(s), %d E-AC-3 JOC: decoded by %s\n", dolby, joc,
+                joc > 0 ? "the system decoder" : "FFmpeg");
+        }
+        return baleSystemDolbyForFile > 0;
+    }
+
     std::shared_ptr<MediaSampleProvider> FFmpegMediaSource::CreateAudioSampleProvider(AVStream* avStream, AVCodecContext* avAudioCodecCtx, int index)
     {
         UNREFERENCED_PARAMETER(avStream);
@@ -2523,7 +2550,7 @@ namespace winrt::FFmpegInteropX::implementation
             AudioEncodingProperties encodingProperties = AudioEncodingProperties::CreateMp3(avAudioCodecCtx->sample_rate, avAudioCodecCtx->ch_layout.nb_channels, (unsigned int)avAudioCodecCtx->bit_rate);
             audioSampleProvider = std::shared_ptr<MediaSampleProvider>(new CompressedSampleProvider(m_pReader, avFormatCtx, avAudioCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, encodingProperties, HardwareDecoderStatus::Unknown));
         }
-        else if ((avAudioCodecCtx->codec_id == AV_CODEC_ID_AC3 || avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3) && baleSystemDecoderDolby > 0)
+        else if ((avAudioCodecCtx->codec_id == AV_CODEC_ID_AC3 || avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3) && UseSystemDolbyDecoder())
         {
             // Bale: hand the Dolby bitstream to the system decoder untouched, like SystemDecoderAAC.
             // FFmpeg's decoder would output PCM and drop the E-AC-3 JOC (Atmos) object metadata.
@@ -3148,7 +3175,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_gpu_output_textures") { target = &baleGpuOutputTextures; minimum = 0; maximum = 64; }
         else if (key == "bale_fast_seek_without_session") { target = &baleFastSeekWithoutSession; minimum = 0; maximum = 1; }
         else if (key == "bale_debug_start_stack") { target = &baleDebugStartStack; minimum = 0; maximum = 64; }
-        else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
+        else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 2; }
         else if (key == "bale_start_repeat_guard") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 3; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }

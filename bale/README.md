@@ -1133,6 +1133,18 @@ Since bale.105 an E-AC-3 JOC track (FFmpeg profile `AV_PROFILE_EAC3_DDP_ATMOS`) 
 channel count with `=2` (the subtype is unchanged anyway); a switch between it and a Dolby track of
 another channel count then goes through Media Foundation. The open log adds `JOC, own count kept`.
 
+### Dolby decoder per file
+
+`bale_system_decoder_dolby` (0..2, unset = 0 = FFmpeg decodes AC-3/E-AC-3, as upstream): 1 = every
+AC-3/E-AC-3 stream goes undecoded to the system decoder; 2 (bale.142) = as 1 when any audio stream
+of the file is E-AC-3 JOC (Atmos, FFmpeg profile `AV_PROFILE_EAC3_DDP_ATMOS`), else as 0. The choice
+is made once per file, so a film with Atmos and a plain Dolby commentary keeps one decoder and its
+feed switches; `bale_dolby_uniform_type` applies only when the file went to the system decoder. Each
+stream's `AudioStreamInfo.DecoderEngine` says which way it went (`SystemDecoder` or
+`FFmpegSoftwareDecoder`); the open log adds `Bale audio: N Dolby stream(s), J E-AC-3 JOC: decoded by
+...`. Limit: JOC is known only where the demuxer reports the profile; the packet-source and
+`bale_demux` routes don't, so with 2 such files are decoded by FFmpeg.
+
 ### One media type for every decoded track (experiment)
 
 `bale_pcm_uniform_type=1` (0..1, unset = the codec's own format, as upstream; ignored with stereo

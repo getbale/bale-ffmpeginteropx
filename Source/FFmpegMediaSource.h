@@ -254,6 +254,7 @@ namespace winrt::FFmpegInteropX::implementation
         HRESULT OpenBaleDemux();
         bool UsePacketSource() const;
         HRESULT OpenPacketSource();
+        bool UseSystemDolbyDecoder();
         MediaStreamSource CreateMediaStreamSource();
         MediaSource CreateMediaSource();
         std::shared_ptr<MediaSampleProvider> CreateAudioStream(AVStream* avStream, int index);
@@ -415,7 +416,10 @@ namespace winrt::FFmpegInteropX::implementation
         TimeSpan startLastVideo{ -1 };
         TimeSpan startLastAudio{ -1 };
         // 1 = AC-3/E-AC-3 packets go undecoded to the system Dolby decoder (keeps E-AC-3 JOC/Atmos).
+        // 2 = as 1 when any audio stream of the file is E-AC-3 JOC (Atmos), else as 0 (decided per file).
         int baleSystemDecoderDolby = 0;
+        // bale_system_decoder_dolby=2's decision for this file: -1 = not yet, 0 = FFmpeg, 1 = system decoder.
+        int baleSystemDolbyForFile = -1;
         // Bale (with bale_system_decoder_dolby): declare every AC-3/E-AC-3 track with one media type, so
         // bale_audio_switch_feed can switch between them without a Media Foundation switch (the E-AC-3
         // decoder also decodes AC-3). 1 = subtype E-AC-3 for AC-3 tracks too; 2 = also the largest
