@@ -1141,9 +1141,24 @@ of the file is E-AC-3 JOC (Atmos, FFmpeg profile `AV_PROFILE_EAC3_DDP_ATMOS`), e
 is made once per file, so a film with Atmos and a plain Dolby commentary keeps one decoder and its
 feed switches; `bale_dolby_uniform_type` applies only when the file went to the system decoder. Each
 stream's `AudioStreamInfo.DecoderEngine` says which way it went (`SystemDecoder` or
-`FFmpegSoftwareDecoder`); the open log adds `Bale audio: N Dolby stream(s), J E-AC-3 JOC: decoded by
-...`. Limit: JOC is known only where the demuxer reports the profile; the packet-source and
-`bale_demux` routes don't, so with 2 such files are decoded by FFmpeg.
+`FFmpegSoftwareDecoder`). An E-AC-3 stream counts as JOC when the demuxer's profile says so or its
+first access unit's bitstream does (bale.143, `Eac3Joc.h`: `flag_ec3_extension_type_a` in the addbsi
+field of any of its substreams, ETSI TS 103 420 clause 8.3; the bit stream information before it from
+TS 102 366 Annex E). Before the streams are set up, the wrapper reads packets ahead (`FFmpegReader::
+PeekPackets`, kept for playback, dropped by a seek) until each E-AC-3 stream had a readable first
+access unit or 16 packets, at most 4096 packets or 64 MiB; a stream still unknown then counts as JOC,
+so a file in doubt keeps its objects. This works the same on every route; the profile exists only
+with libavformat. Logs per E-AC-3 stream `Bale audio: Dolby stream N E-AC-3 JOC: profile P, bitstream
+B (objects C, K packet(s))` (bitstream -1 = unknown), a warning `... JOC disagrees: profile P,
+bitstream B` where both are known and differ, and per file `Bale audio: N Dolby stream(s), J E-AC-3
+JOC, U unknown (peek R): decoded by ...`. Checked on Linux (`bale/tests/dolby-level/run.sh`): in
+E-AC-3 frames the ffmpeg CLI encoded (mono, 2.0 with informational metadata, 5.1 with mixing
+metadata, 48/44.1/32 kHz) an addbsi with the flag was inserted at every bit position; FFmpeg's
+decoder (black box) reports the Atmos profile at exactly the positions where `Eac3Joc` reads the
+flag, and the complexity index reads back only at the real addbsie (bit 53, 72 and 82 for those
+layouts). Also: the flag in a dependent substream, AC-3 frames of each size skipped before one, a
+cleared flag, cut and invalid input. No real Atmos file was available on Linux: the console check of
+both sources against Atmos and plain films is Bale's.
 
 `bale_dolby_level_match=1` (0..1, unset = FFmpeg's decoder defaults) makes FFmpeg's AC-3/E-AC-3
 decoder play at the system decoder's loudness. Bale measured (console against FFmpeg, 2026-12) that

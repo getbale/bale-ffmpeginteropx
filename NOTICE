@@ -52,6 +52,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/BaleVorbis.h
              Source/BaleSkipSamples.h
              Source/BaleDolbyLevel.h
+             Source/Eac3Joc.h
              Source/bale_vorbis.h
              Source/bale_tonemap.h (copied from Bale)
              Source/GpuDecoderImagePool.h

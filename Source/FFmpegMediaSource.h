@@ -254,7 +254,8 @@ namespace winrt::FFmpegInteropX::implementation
         HRESULT OpenBaleDemux();
         bool UsePacketSource() const;
         HRESULT OpenPacketSource();
-        bool UseSystemDolbyDecoder();
+        bool UseSystemDolbyDecoder() const;
+        void DecideSystemDolby();
         MediaStreamSource CreateMediaStreamSource();
         MediaSource CreateMediaSource();
         std::shared_ptr<MediaSampleProvider> CreateAudioStream(AVStream* avStream, int index);
@@ -418,7 +419,8 @@ namespace winrt::FFmpegInteropX::implementation
         // 1 = AC-3/E-AC-3 packets go undecoded to the system Dolby decoder (keeps E-AC-3 JOC/Atmos).
         // 2 = as 1 when any audio stream of the file is E-AC-3 JOC (Atmos), else as 0 (decided per file).
         int baleSystemDecoderDolby = 0;
-        // bale_system_decoder_dolby=2's decision for this file: -1 = not yet, 0 = FFmpeg, 1 = system decoder.
+        // bale_system_decoder_dolby=2's decision for this file (DecideSystemDolby): 0 = FFmpeg, else the system
+        // decoder (-1 = not decided, which keeps the objects).
         int baleSystemDolbyForFile = -1;
         // 1 = AC-3/E-AC-3 decoded by FFmpeg gets the system decoder's loudness (BaleDolbyLevel.h). 0 = FFmpeg's.
         int baleDolbyLevelMatch = 0;

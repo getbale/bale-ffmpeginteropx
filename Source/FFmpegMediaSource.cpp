@@ -16,6 +16,7 @@
 #include "FFmpegReader.h"
 #include "PlatformInfo.h"
 #include "BaleThreadBoost.h"
+#include "Eac3Joc.h"
 #include "BaleToneMap.h"
 #include "BaleTrueHd.h"
 #include "BaleAlac.h"
@@ -745,6 +746,12 @@ namespace winrt::FFmpegInteropX::implementation
                     }
                 }
             }
+        }
+
+        // Bale: before the loop sets every stream to discard, which some demuxers apply to the packets they read.
+        if (baleSystemDecoderDolby == 2 && m_pReader && !config->IsFrameGrabber && !config->IsExternalSubtitleParser)
+        {
+            DecideSystemDolby();
         }
 
         bool videoRefused = false;
@@ -2503,29 +2510,79 @@ namespace winrt::FFmpegInteropX::implementation
 
     // Bale (bale_system_decoder_dolby): whether this file's AC-3/E-AC-3 streams go undecoded to the system decoder.
     // 1 = always; 2 = only when any audio stream of the file is E-AC-3 JOC (Atmos), whose object metadata FFmpeg's
-    // decoder would drop. Decided once per file, so switching between its Dolby streams never changes decoder.
-    // Each stream's AudioStreamInfo.DecoderEngine tells the app which way it went.
-    bool FFmpegMediaSource::UseSystemDolbyDecoder()
+    // decoder would drop (DecideSystemDolby). Each stream's AudioStreamInfo.DecoderEngine tells the app which way it
+    // went.
+    bool FFmpegMediaSource::UseSystemDolbyDecoder() const
     {
         if (baleSystemDecoderDolby != 2) return baleSystemDecoderDolby == 1;
-        if (baleSystemDolbyForFile < 0)
+        return baleSystemDolbyForFile != 0;
+    }
+
+    // Bale (bale_system_decoder_dolby=2): decides once per file, before any stream is set up, so switching between
+    // its Dolby streams never changes decoder. An E-AC-3 stream is JOC when the demuxer's profile says so or its
+    // first access unit's bitstream does (Eac3Joc.h); the second covers the routes without profiles (bale_demux,
+    // packet source). The packets read for it are kept for playback. A stream whose bitstream can't be read in
+    // time counts as JOC, so a file in doubt keeps its objects. Sized for the console: the first audio packets
+    // usually come within the first video packets; 64 MiB bounds a slow interleave (~2% of the 3328 MiB app
+    // budget, packets that playback reads next anyway).
+    void FFmpegMediaSource::DecideSystemDolby()
+    {
+        struct Eac3Stream
         {
-            int dolby = 0;
-            int joc = 0;
-            for (unsigned i = 0; i < avFormatCtx->nb_streams; i++)
-            {
-                auto par = avFormatCtx->streams[i]->codecpar;
-                if (par->codec_id != AV_CODEC_ID_AC3 && par->codec_id != AV_CODEC_ID_EAC3) continue;
-                dolby++;
+            bool profileJoc = false;
+            int bitstreamJoc = Eac3Joc::Unknown;
+            int complexity = 0;
+            int packets = 0;
+        };
+        std::map<int, Eac3Stream> eac3;
+        int dolby = 0;
+        for (unsigned i = 0; i < avFormatCtx->nb_streams; i++)
+        {
+            auto par = avFormatCtx->streams[i]->codecpar;
+            if (par->codec_type != AVMEDIA_TYPE_AUDIO || (par->codec_id != AV_CODEC_ID_AC3 && par->codec_id != AV_CODEC_ID_EAC3)) continue;
+            dolby++;
+            if (par->codec_id != AV_CODEC_ID_EAC3) continue;
+            auto& stream = eac3[static_cast<int>(i)];
 #ifdef AV_PROFILE_EAC3_DDP_ATMOS
-                if (par->codec_id == AV_CODEC_ID_EAC3 && par->profile == AV_PROFILE_EAC3_DDP_ATMOS) joc++;
+            stream.profileJoc = par->profile == AV_PROFILE_EAC3_DDP_ATMOS;
 #endif
-            }
-            baleSystemDolbyForFile = joc > 0 ? 1 : 0;
-            av_log(nullptr, AV_LOG_INFO, "Bale audio: %d Dolby stream(s), %d E-AC-3 JOC: decoded by %s\n", dolby, joc,
-                joc > 0 ? "the system decoder" : "FFmpeg");
         }
-        return baleSystemDolbyForFile > 0;
+        constexpr int maxPacketsPerStream = 16;
+        int read = 0;
+        if (!eac3.empty())
+        {
+            read = m_pReader->PeekPackets([&](const AVPacket* packet)
+                {
+                    auto found = eac3.find(packet->stream_index);
+                    if (found != eac3.end() && found->second.bitstreamJoc == Eac3Joc::Unknown && found->second.packets < maxPacketsPerStream)
+                    {
+                        found->second.packets++;
+                        found->second.bitstreamJoc = Eac3Joc::Detect(packet->data, packet->size, found->second.complexity);
+                    }
+                    for (auto& [index, stream] : eac3)
+                    {
+                        if (stream.bitstreamJoc == Eac3Joc::Unknown && stream.packets < maxPacketsPerStream) return false;
+                    }
+                    return true;
+                }, 4096, 64LL * 1024 * 1024);
+        }
+        int joc = 0;
+        int unknown = 0;
+        for (auto& [index, stream] : eac3)
+        {
+            if (stream.profileJoc || stream.bitstreamJoc == 1) joc++;
+            else if (stream.bitstreamJoc == Eac3Joc::Unknown) unknown++;
+            if (stream.bitstreamJoc != Eac3Joc::Unknown && stream.profileJoc != (stream.bitstreamJoc == 1))
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale audio: Dolby stream %d JOC disagrees: profile %d, bitstream %d\n",
+                    index, stream.profileJoc ? 1 : 0, stream.bitstreamJoc);
+            }
+            av_log(nullptr, AV_LOG_INFO, "Bale audio: Dolby stream %d E-AC-3 JOC: profile %d, bitstream %d (objects %d, %d packet(s))\n",
+                index, stream.profileJoc ? 1 : 0, stream.bitstreamJoc, stream.complexity, stream.packets);
+        }
+        baleSystemDolbyForFile = joc > 0 || unknown > 0 ? 1 : 0;
+        av_log(nullptr, AV_LOG_INFO, "Bale audio: %d Dolby stream(s), %d E-AC-3 JOC, %d unknown (peek %d): decoded by %s\n",
+            dolby, joc, unknown, read, baleSystemDolbyForFile ? "the system decoder" : "FFmpeg");
     }
 
     std::shared_ptr<MediaSampleProvider> FFmpegMediaSource::CreateAudioSampleProvider(AVStream* avStream, AVCodecContext* avAudioCodecCtx, int index)
