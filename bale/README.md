@@ -1102,9 +1102,13 @@ declared as E-AC-3; 2 = also with the largest channel count among the file's Dol
 = the channel count as 2, but the subtype is E-AC-3 only when the file has an E-AC-3 stream, else AC-3
 for every Dolby track. The packets are unchanged. Why 3: Media Foundation reports canplay about
 1,077 ms after the open for a track declared E-AC-3 (it first tries a spatial-object renderer) against
-about 65 ms for AC-3 (Bale, console), so 2 cost every AC-3-only film a second. Untested: whether the
-running decoder follows 2.0 and 5.1 packets on a stream declared AC-3 5.1, as it does when declared
-E-AC-3. Logs `Bale audio: Dolby stream N declared as E-AC-3 C ch (own: X C ch)`.
+about 65 ms for AC-3 (Bale, console), so 2 cost every AC-3-only film a second. Console (Bale
+0.2.9032.268, bale.141, 3 is Bale's release value): 5 films mixing AC-3 channel counts (5.1 + 2.0, 2.0 +
+1.0) were declared AC-3 at the largest count, canplay 65-120 ms, no stall in 20 repeat opens; the running
+decoder follows 2.0 and 5.1 packets on a stream declared AC-3 5.1 (feed switches; a 20 s capture of the
+decoded sound shows 5.1 in all six channels, 2.0 in left and right only, no gap at the switch); a film
+with an E-AC-3 track is declared E-AC-3 as with 2; switches to and from DTS and TrueHD, and seeks,
+unchanged. Logs `Bale audio: Dolby stream N declared as E-AC-3 C ch (own: X C ch)`.
 
 Why: the custom media source test (bale.9003, Bale test build 0.2.9003.1, one HEVC title with
 E-AC-3 7.1, E-AC-3 5.1 and AC-3 5.1 tracks) showed Media Foundation taking an in-band switch from
