@@ -2548,7 +2548,16 @@ namespace winrt::FFmpegInteropX::implementation
                     }
                 }
             }
-            bool eac3 = avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 || baleDolbyUniformType >= 1;
+            bool eac3 = avAudioCodecCtx->codec_id == AV_CODEC_ID_EAC3 || baleDolbyUniformType == 1 || baleDolbyUniformType == 2;
+            if (baleDolbyUniformType == 3)
+            {
+                // E-AC-3 only when the file has an E-AC-3 stream: Media Foundation starts a stream declared
+                // E-AC-3 about a second later than one declared AC-3 (it tries a spatial renderer first).
+                for (unsigned i = 0; i < avFormatCtx->nb_streams && !eac3; i++)
+                {
+                    eac3 = avFormatCtx->streams[i]->codecpar->codec_id == AV_CODEC_ID_EAC3;
+                }
+            }
             encodingProperties.Subtype(eac3 ? MediaEncodingSubtypes::Eac3() : MediaEncodingSubtypes::Ac3());
             encodingProperties.SampleRate(avAudioCodecCtx->sample_rate);
             encodingProperties.ChannelCount(channels);
@@ -3141,7 +3150,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_debug_start_stack") { target = &baleDebugStartStack; minimum = 0; maximum = 64; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 1; }
         else if (key == "bale_start_repeat_guard") { target = &retired; minimum = 0; maximum = 1; }
-        else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 2; }
+        else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 3; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
         else if (key == "bale_truehd_decoder") { target = &baleTrueHdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_flac_decoder") { target = &baleFlacDecoder; minimum = 0; maximum = 1; }

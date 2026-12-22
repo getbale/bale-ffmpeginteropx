@@ -420,7 +420,8 @@ namespace winrt::FFmpegInteropX::implementation
         // bale_audio_switch_feed can switch between them without a Media Foundation switch (the E-AC-3
         // decoder also decodes AC-3). 1 = subtype E-AC-3 for AC-3 tracks too; 2 = also the largest
         // channel count of the file's Dolby tracks, except for E-AC-3 JOC (Atmos) tracks, which keep
-        // their own. 0 = each track's own type.
+        // their own. 3 = as 2, but subtype E-AC-3 only when the file has an E-AC-3 stream (else AC-3 for
+        // all). 0 = each track's own type.
         int baleDolbyUniformType = 0;
         // Bale: 1 = every decoded audio track is output as float32, 48 kHz, 7.1, so the feed switch
         // covers switches between decoded tracks (DTS, TrueHD, FLAC, PCM). 0 = the codec's format.
