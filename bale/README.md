@@ -1185,6 +1185,10 @@ same output as at open, and -31 lowers a dialnorm -27 stream by 4.0 dB; a splice
 the options changed per packet gives each section the level of the fixed options for its `compre`
 (within 0.05 dB, from the next packet on; the two differ by 11.0 dB) and counts 3 changes. Console
 (bale.143, choice per stream): within 0.2 dB of the system decoder wherever compr is constant.
+Console (bale.144, per packet): within 0.2 dB everywhere, including the film that failed (1 change
+counted) and the spliced stream in both orders. Bale (e6c190b2) ships `bale_system_decoder_dolby=2`
+and `bale_dolby_level_match=1` as release defaults, and uses 1 when the output accepts a Dolby
+bitstream or can't be asked.
 
 ### One media type for every decoded track (experiment)
 
