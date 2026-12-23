@@ -175,13 +175,13 @@ typedef struct av1_stage_dump av1_stage_dump;
 
 /*
  `Rav1gDeviceSettings::prepare`, the default: every pipeline state (96) is compiled at the device
- creation, as before interface version 4.
+ creation, and none is named to come first.
  */
 #define RAV1G_PREPARE_ALL 0
 
 /*
- `Rav1gDeviceSettings::prepare` with `RAV1G_PREPARE_ONLY`: the states of 8-bit streams (prediction,
- reconstruction, loop filter; 17 states).
+ A bit of `Rav1gDeviceSettings::prepare`, alone or with `RAV1G_PREPARE_ONLY`, as those below: the
+ states of 8-bit streams (prediction, reconstruction, loop filter; 17 states).
  */
 #define RAV1G_PREPARE_BIT_DEPTH_8 1
 
@@ -223,8 +223,9 @@ typedef struct av1_stage_dump av1_stage_dump;
 
 /*
  Only the states of the `RAV1G_PREPARE_*` bits next to it, and those every stream needs (the
- transforms, CDEF, loop restoration, the copies and block lists: 38 states). Without it the value is
- `RAV1G_PREPARE_ALL`, whatever else it has.
+ transforms, CDEF, loop restoration, the copies and block lists: 38 states). Without it every state is
+ compiled, those of the bits and those every stream needs first, so name few (up to v0.9.0-alpha.4 the
+ bits did nothing without it).
  */
 #define RAV1G_PREPARE_ONLY 1073741824
 
@@ -625,18 +626,19 @@ typedef struct Rav1gContentLightLevel {
  */
 typedef struct Rav1gDeviceSettings {
   /*
-   The threads that compile the pipeline states, 6 at most (the console's 4 cores give no gain
-   beyond 4): the prepared states while the creation returns (`rav1g_device_wait_pipelines` waits
-   for them), and the states a decoder creation needs that are not prepared, next to the creating
-   thread. With 0 the creation compiles the prepared states itself, and a decoder creation its own.
+   Up to 6 workers prepare states at the lowest priority (the console gains nothing beyond 4).
+   A decoder creation helps compile only what its stream needs. Workers run above normal for
+   those states. One worker finishes the rest at the lowest priority. With 0 the device and
+   decoder creations compile their own states on the calling thread.
    */
   uint32_t pipeline_threads;
   /*
-   Which states are compiled at the creation: `RAV1G_PREPARE_ALL` (0), or `RAV1G_PREPARE_ONLY` with
-   the `RAV1G_PREPARE_*` bits of the streams the application is going to play, for a shorter
-   creation that takes less memory. A decoder creation compiles what its stream needs that is not
-   prepared and waits only for that (`Rav1gSettings::stream`); a state a later frame needs is
-   compiled then, the frame waiting for it. No state is ever used before it exists, and the frames
+   Which states are compiled at the creation, and which first. `RAV1G_PREPARE_ALL` (0): every state.
+   The `RAV1G_PREPARE_*` bits of the streams the application is likely to play: every state, those
+   first, so a decoder created meanwhile waits less. The bits with `RAV1G_PREPARE_ONLY`: only those,
+   for a shorter creation that takes less memory. A decoder creation compiles what its stream needs
+   that is not prepared and waits only for that (`Rav1gSettings::stream`); a state a later frame needs
+   is compiled then, the frame waiting for it. No state is ever used before it exists, and the frames
    are the same either way (docs/integration.md, "Preparing the pipeline states").
    */
   uint32_t prepare;
@@ -1030,8 +1032,9 @@ typedef struct Rav1gSettings {
    going to allocate itself (output images that do not exist yet), or a negative value when that is
    not known. A creation whose device buffers would leave less than `RAV1G_MEMORY_GUARD_MARGIN` is
    refused (`Rav1gStatus::Memory`, a "MEMORY REFUSED" log line), and so is a palette buffer that would
-   leave less than a third of that (a decode error). It is called on the threads that create, use and
-   destroy the decoder, with `memory_available_context`.
+   leave less than a third of that (a decode error). It is called with `memory_available_context` on
+   the threads that create, use and destroy the decoder and on the decoder's own threads (a buffer that
+   grows while frames are parsed or recorded), for one decoder never by two threads at a time.
    */
   int64_t (*memory_available)(void *context);
   void *memory_available_context;
@@ -1257,10 +1260,9 @@ struct Rav1gDevice *rav1g_device_create_with_settings(void *d3d12_device,
                                                       const struct Rav1gDeviceSettings *settings);
 
 /*
- Waits until every pipeline state the device prepared exists (`Rav1gDeviceSettings::prepare`; all of
- them for a device of `rav1g_device_create`); the calling thread compiles those no thread has begun.
- The first decoder creation waits for the states its stream needs. An error when one could not be
- created; the log names it.
+ Waits for all states in `Rav1gDeviceSettings::prepare` and reports an error if any failed.
+ Leaves workers at their current priority. The caller compiles only if no worker can take the
+ work. A decoder can start without this call and waits only for the states its stream needs.
 
  # Safety
  `device` is a device of `rav1g_device_create`.
@@ -1305,7 +1307,7 @@ void rav1g_log_video_memory(void *d3d12_device, const char *label);
  rav1d as its parser (with `RAV1G_PARSER_OPTIONS_DEFAULT`), no budget guard, and
  no output (the application sets `output`). Its threads, frames in parse and pipeline slots are 0, the
  defaults for the frame size the application then sets: one thread, one frame in parse and two slots
- up to 2560x1440; above, two threads and, where the slots fit, two frames in parse with four slots.
+ up to 2560x1440; above, four threads and, where the slots fit, four frames in parse with four slots.
 
  # Safety
  `settings` is valid for writing.
@@ -1322,8 +1324,8 @@ void rav1g_memory_requirements(const struct Rav1gSettings *settings,
                                struct Rav1gMemoryRequirements *requirements);
 
 /*
- Creates a decoder on a device; waits for the pipeline states of the device when they are still being
- created. `*decoder` is the decoder, or null with the reason as the result and in `rav1g_last_error`.
+ Creates a decoder on a device; waits only for the pipeline states its stream needs.
+ `*decoder` is the decoder, or null with the reason as the result and in `rav1g_last_error`.
  The context of the output callbacks and of the budget callback must stay valid until
  `rav1g_decoder_destroy` has returned.
 
@@ -1419,7 +1421,7 @@ enum Rav1gStatus rav1g_decoder_drain(struct Rav1gDecoder *decoder);
  harm (docs/integration.md).
 
  The result is `Rav1gStatus::Ok`: the errors of the dropped frames are not returned. An error only for
- a decoder that stopped with a panic in an earlier call (it decodes nothing any more). Nothing is
+ a decoder that stopped with a panic, before the flush or in it (it decodes nothing any more). Nothing is
  allocated. The call waits for the parse threads (the rest of a superblock each), for the frame the
  decoder's submission thread records when it begins (with more than one frame in parse: its recording,
  which may wait for a frame buffer a frame on the GPU holds, and its `get_image`, which the application
@@ -1559,7 +1561,7 @@ const char *rav1g_shader_variant(void);
 
  # Safety
  `callback` is null or a function that may be called from the decoders' threads with `context` until it
- is replaced.
+ is replaced and the decoders that are there at that moment are destroyed (a call that has begun goes on).
  */
 void rav1g_set_perf_callback(Rav1gPerfCallback callback, void *context);
 
@@ -1570,7 +1572,8 @@ void rav1g_set_perf_callback(Rav1gPerfCallback callback, void *context);
 
  # Safety
  `callback` is null or a function that may be called from the decoders' threads with `context` until it
- is replaced; `frames` is valid for `count` values.
+ is replaced and the decoders that are there at that moment are destroyed (a call that has begun goes
+ on); `frames` is valid for `count` values.
  */
 void rav1g_set_stage_dump(Rav1gStageDumpCallback callback,
                           void *context,
@@ -1581,9 +1584,13 @@ void rav1g_set_stage_dump(Rav1gStageDumpCallback callback,
  The log lines of the decoders ("MEMORY ...", errors), from whatever thread a decoder is on. Without a
  callback the lines go to the debugger output.
 
+ Replacing the callback does not wait for a call that has begun on another thread, so `context` stays
+ valid until the decoders and devices that are there at that moment are destroyed as well. An
+ application sets the callback once and keeps `context` for good.
+
  # Safety
- `callback` is null or a function that may be called from any thread with `context` until it is
- replaced.
+ `callback` is null or a function that may be called from any thread with `context`, for as long as said
+ above.
  */
 void rav1g_set_log_callback(Rav1gLogCallback callback, void *context);
 
