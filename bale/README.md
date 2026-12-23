@@ -579,7 +579,13 @@ on|resync after damage)`, the first error of a run `stream data error (hr=..) de
 goes on`, and `damaged units passed over=N` in the provider's `destroyed` line. Why (Bale, console,
 alpha.5 and alpha.6, with the resync): a 30 s 1080p60 clip with a key frame every 5.35 s and 5
 damaged packets showed 917 of 1,797 frames; each damaged packet froze the picture up to the next key
-frame (up to ~4 s there). Not yet checked on the console.
+frame (up to ~4 s there). Console (Bale test package 0.2.9032.311, bale.145, rav1g 0.9.0-alpha.6,
+2026-12-23), damaged 1080p60 clips of 1,797 frames, frames shown bale.144 -> bale.145: damaged tiles
+917 -> 1,183 (314 units passed over); damaged frames 1,123 -> 1,384 (255); a damaged key frame 1,475
+(61; not measured before); three lost packets 1,596 of 1,794 (60 passed over, then the resync waited
+for the next key frame; not measured before). All four play to their end with 0 stalls, 0 missed
+frames, one or two resyncs, no fallback. Undamaged 4K60 10-bit SDR 40 Mbps and 4K60 HDR10 60 Mbps:
+all 1,797 frames, 0 passed over.
 Console (bale.90, Bale 423621b, rav1g 0.9.0-alpha.2, 2026-11-29, as Bale reported): the 600 s resume
 plays on rav1g; units 0-19 after the seek are contiguous, no resync line, no fallback; 567 ms from
 the seek to the first samples (media type set at 396 ms).
