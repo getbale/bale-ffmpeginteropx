@@ -120,6 +120,10 @@ public:
         UNREFERENCED_PARAMETER(hr);
         return false;
     }
+    // Whether after a stream data error the decoder goes on with the next unit by itself: each such error
+    // is one unit whose frame is missing, the frames that don't depend on it come out right, and nothing has
+    // to be drained or flushed. The provider then keeps feeding instead of resyncing. Default: no.
+    virtual bool ContinuesAfterStreamDataError() const { return false; }
 
     // Asks the decoder to write the processed output itself (before Create). True when it will try; it
     // may still decline at Create, and then its frames carry displayOutput = false (the provider runs

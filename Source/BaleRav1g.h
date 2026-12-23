@@ -6,6 +6,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include "GpuVideoDecoder.h"
 #include "BaleMemoryLedger.h"
@@ -66,6 +67,12 @@ struct BaleRav1gExports
     decltype(&av1_set_display_bilinear_chroma) setDisplayBilinearChroma = nullptr;
     HRESULT status = HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
     const char* failure = "library not loaded";
+    // From v0.9.0-alpha.6 a damaged unit only loses the frames that depend on it: after
+    // RAV1G_STATUS_CORRUPT_FRAME the application goes on with the next unit, nothing flushed (rav1g
+    // docs/integration.md, "When a stream is damaged"). Before, frames behind a lost one could be decoded
+    // from the wrong references without an error, so the provider had to resync. Same interface version
+    // either way: known from rav1g_version's text.
+    bool continuesAfterDamage = false;
 
     static const BaleRav1gExports& Get()
     {
@@ -126,7 +133,9 @@ struct BaleRav1gExports
             }
             // rav1g_version is the library's fixed build description, meant for a log.
             auto text = api.version();
-            av_log(nullptr, AV_LOG_INFO, "Bale rav1g: loaded %s (interface %u)\n", text ? text : "(no version)", abi);
+            api.continuesAfterDamage = VersionAtLeast(text, 0, 9, 0, 6);
+            av_log(nullptr, AV_LOG_INFO, "Bale rav1g: loaded %s (interface %u, %s after damage)\n", text ? text : "(no version)", abi,
+                api.continuesAfterDamage ? "goes on" : "resync");
             // rav1g's log lines (FLUSH, SKIPPED, PIPELINE, MEMORY, errors) go to FFmpeg's log, which
             // is off in production builds. They are rav1g's fixed diagnostics, not stream data; kept
             // to printable ASCII and 240 characters all the same.
@@ -136,6 +145,24 @@ struct BaleRav1gExports
             return api;
         }();
         return exports;
+    }
+
+    // Whether rav1g_version's text ("rav1g 0.9.0-alpha.6, the Rust host; ...") names at least
+    // major.minor.patch-alpha.alpha. A release without a pre-release part, or with another one than alpha
+    // (beta, rc), comes after every alpha of its number. False for a text it can't read.
+    static bool VersionAtLeast(const char* text, int major, int minor, int patch, int alpha)
+    {
+        int a = 0, b = 0, c = 0;
+        int read = 0;
+        if (!text || sscanf_s(text, "rav1g %d.%d.%d%n", &a, &b, &c, &read) != 3) return false;
+        if (a != major) return a > major;
+        if (b != minor) return b > minor;
+        if (c != patch) return c > patch;
+        const char* rest = text + read;
+        if (*rest != '-') return true; // a release
+        int n = 0;
+        if (sscanf_s(rest, "-alpha.%d", &n) == 1) return n >= alpha;
+        return strncmp(rest, "-alpha", 6) > 0; // beta, rc
     }
 
 private:
@@ -698,6 +725,11 @@ public:
     bool IsStreamDataError(HRESULT hr) const override
     {
         return hr == StatusError(RAV1G_STATUS_CORRUPT_FRAME);
+    }
+
+    bool ContinuesAfterStreamDataError() const override
+    {
+        return BaleRav1gExports::Get().continuesAfterDamage;
     }
 
     std::string LastError() const override

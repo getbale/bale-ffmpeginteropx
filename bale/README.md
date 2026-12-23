@@ -567,6 +567,19 @@ while disabled; resync at the next key frame`, `<decoder>: resync (units lost)`)
 fails on damaged data (`GpuVideoDecoder::IsStreamDataError`; rav1g: CORRUPT_FRAME) resyncs the same
 way instead of failing the stream (`stream data error (hr=.., N in a row) decoder: ..; resync`); the
 stream fails only on the fourth in a row with no frame out in between.
+Since bale.145, with rav1g 0.9.0-alpha.6 or later (`GpuVideoDecoder::ContinuesAfterStreamDataError`,
+read from `rav1g_version`'s text: the interface version did not change), the feeder goes on after
+CORRUPT_FRAME without draining, flushing or waiting for a key frame: from that version a frame is
+either right or missing, and rav1g's docs say to go on with the next unit. Only the frames that depend
+on the damaged one are missing; each such unit no longer counts as in flight. After 60 units in a row
+fail with no frame out (the chain is broken up to the next key frame anyway), the feeder resyncs as
+before, which counts towards the four. An older `rav1g.dll` keeps the resync at each error; the
+resync after a cancel or dropped units is unchanged. Logs: `Bale rav1g: loaded ... (interface 4, goes
+on|resync after damage)`, the first error of a run `stream data error (hr=..) decoder: ..; decoding
+goes on`, and `damaged units passed over=N` in the provider's `destroyed` line. Why (Bale, console,
+alpha.5 and alpha.6, with the resync): a 30 s 1080p60 clip with a key frame every 5.35 s and 5
+damaged packets showed 917 of 1,797 frames; each damaged packet froze the picture up to the next key
+frame (up to ~4 s there). Not yet checked on the console.
 Console (bale.90, Bale 423621b, rav1g 0.9.0-alpha.2, 2026-11-29, as Bale reported): the 600 s resume
 plays on rav1g; units 0-19 after the seek are contiguous, no resync line, no fallback; 567 ms from
 the seek to the first samples (media type set at 396 ms).

@@ -112,8 +112,9 @@ public:
         LogDeliveryStats();
         uint32_t created = 0, peak = 0, blocked = 0;
         pool->Statistics(created, peak, blocked);
-        av_log(nullptr, AV_LOG_INFO, "%s: destroyed (frames=%u discarded=%u images created=%u peak in use=%u blocked=%u output created=%u)\n",
-            logName, framesOut, framesDiscarded, created, peak, blocked, processedTexturePool ? processedTexturePool->CreatedCount() : 0u);
+        av_log(nullptr, AV_LOG_INFO, "%s: destroyed (frames=%u discarded=%u images created=%u peak in use=%u blocked=%u output created=%u damaged units passed over=%llu)\n",
+            logName, framesOut, framesDiscarded, created, peak, blocked, processedTexturePool ? processedTexturePool->CreatedCount() : 0u,
+            static_cast<unsigned long long>(dataErrorsSkipped));
         LogMemory("destroy");
         pool->Clear();
     }
@@ -574,6 +575,7 @@ public:
             readyFrames.push_back(std::move(frame));
             if (unitsInDecoder > 0) unitsInDecoder--;
             dataErrorResyncs = 0;
+            dataErrorsInRow = 0;
         }
         catch (...)
         {
@@ -1219,6 +1221,26 @@ private:
             resyncNeeded = true;
             return E_ABORT;
         }
+        if (FAILED(hr) && gpuDecoder->IsStreamDataError(hr) && gpuDecoder->ContinuesAfterStreamDataError() &&
+            dataErrorsInRow < MaxDataErrorsWithoutResync)
+        {
+            // The decoder goes on by itself: only the frames that depend on the damaged one are missing. That
+            // unit gives no frame, so it no longer counts as in flight.
+            uint32_t inRow;
+            {
+                std::lock_guard lock(framesMutex);
+                if (unitsInDecoder > 0) unitsInDecoder--;
+                inRow = ++dataErrorsInRow;
+                dataErrorsSkipped++;
+            }
+            if (inRow == 1)
+            {
+                auto detail = gpuDecoder->LastError();
+                av_log(nullptr, AV_LOG_WARNING, "%s: stream data error (hr=0x%08X)%s%s; decoding goes on\n",
+                    logName, static_cast<unsigned>(hr), detail.empty() ? "" : " decoder: ", detail.c_str());
+            }
+            return S_OK;
+        }
         if (FAILED(hr) && gpuDecoder->IsStreamDataError(hr) && dataErrorResyncs < MaxDataErrorResyncs)
         {
             // Damaged data: start again at the next key frame, as FFmpeg's decoders effectively do. The
@@ -1227,6 +1249,7 @@ private:
             auto detail = gpuDecoder->LastError();
             av_log(nullptr, AV_LOG_WARNING, "%s: stream data error (hr=0x%08X, %u in a row)%s%s; resync at the next key frame\n",
                 logName, static_cast<unsigned>(hr), dataErrorResyncs.load(), detail.empty() ? "" : " decoder: ", detail.c_str());
+            dataErrorsInRow = 0;
             ResyncDecoder("stream data error");
             return S_OK;
         }
@@ -1619,6 +1642,13 @@ private:
     // Stream data errors resynced since the last frame out; one more fails the stream.
     static constexpr uint32_t MaxDataErrorResyncs = 3;
     std::atomic<uint32_t> dataErrorResyncs{ 0 };
+    // With a decoder that goes on after damage (ContinuesAfterStreamDataError): units failed in a row with no
+    // frame out (framesMutex). After this many the chain of references is broken anyway, so the provider
+    // resyncs as with any other decoder and skips the units up to the next key frame (they would all fail):
+    // ~1 s at 60 fps, 2.5 s at 24.
+    static constexpr uint32_t MaxDataErrorsWithoutResync = 60;
+    std::atomic<uint32_t> dataErrorsInRow{ 0 };
+    uint64_t dataErrorsSkipped = 0; // units that failed and were passed over (framesMutex)
     bool inputEnded = false;
     int feederPriority = THREAD_PRIORITY_NORMAL;
     std::thread feeder;
