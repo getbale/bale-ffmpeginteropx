@@ -3236,6 +3236,10 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_debug_start_stack") { target = &baleDebugStartStack; minimum = 0; maximum = 64; }
         else if (key == "bale_system_decoder_dolby") { target = &baleSystemDecoderDolby; minimum = 0; maximum = 2; }
         else if (key == "bale_dolby_level_match") { target = &baleDolbyLevelMatch; minimum = 0; maximum = 1; }
+        else if (key == "bale_start_ms") { target = &baleStartMs; minimum = 0; maximum = 999999999; }
+        else if (key == "bale_start_from_ms") { target = &baleStartFromMs; minimum = 0; maximum = 999999999; }
+        else if (key == "bale_start_to_ms") { target = &baleStartToMs; minimum = 0; maximum = 999999999; }
+        else if (key == "bale_start_mode") { target = &baleStartMode; minimum = 0; maximum = 1; }
         else if (key == "bale_start_repeat_guard") { target = &retired; minimum = 0; maximum = 1; }
         else if (key == "bale_dolby_uniform_type") { target = &baleDolbyUniformType; minimum = 0; maximum = 3; }
         else if (key == "bale_pcm_uniform_type") { target = &balePcmUniformType; minimum = 0; maximum = 1; }
@@ -3663,8 +3667,27 @@ namespace winrt::FFmpegInteropX::implementation
                 InitializeGpuDecoderDevice(sender);
             }
 
+            if (UseStartWindow(request))
+            {
+                // Bale: the film opens at the keyframe in the app's window, or exactly at its place.
+                baleStartDone = true;
+                if (currentVideoStream && !currentVideoStream->IsEnabled()) currentVideoStream->EnableStream();
+                if (currentAudioStream && !currentAudioStream->IsEnabled()) currentAudioStream->EnableStream();
+                // Mode 1: the place is the position the app set (the same one, as a rule).
+                TimeSpan place = baleStartMode == 1 ? request.StartPosition().Value() : TimeSpan{ static_cast<int64_t>(baleStartMs) * 10000 };
+                TimeSpan actualPosition = place;
+                auto hr = SeekStartWindow(place, actualPosition);
+                if (currentAudioStream)
+                {
+                    BaleAudioTapExports::Event(BALE_AUDIO_TAP_EVENT_DISCONTINUITY, actualPosition.count(), currentAudioStream->StreamIndex());
+                }
+                if (SUCCEEDED(hr))
+                {
+                    request.SetActualStartPosition(actualPosition);
+                }
+            }
             // Perform seek operation when MediaStreamSource received seek event from MediaElement
-            if (request.StartPosition() && request.StartPosition().Value().count() <= mediaDuration.count() && (!isFirstSeek || request.StartPosition().Value().count() > 0))
+            else if (request.StartPosition() && request.StartPosition().Value().count() <= mediaDuration.count() && (!isFirstSeek || request.StartPosition().Value().count() > 0))
             {
                 if (currentVideoStream && !currentVideoStream->IsEnabled())
                 {
@@ -4136,6 +4159,76 @@ namespace winrt::FFmpegInteropX::implementation
             av_log(nullptr, AV_LOG_INFO, "Bale seek: sessionless fast seek target=%lld landed=%lld ms\n",
                 static_cast<long long>(position.count() / 10000), static_cast<long long>(actualPosition.count() / 10000));
         }
+        return hr;
+    }
+
+    // Bale (bale_start_ms): whether this Starting opens the film at its place. Once per source; mode 0 on the
+    // first Starting (Media Foundation's own, at 0 or without a position), mode 1 on the first one with a position
+    // > 0. Not for a place after the end.
+    bool FFmpegMediaSource::UseStartWindow(MediaStreamSourceStartingRequest const& request) const
+    {
+        if (baleStartMs <= 0 || baleStartDone || config->IsFrameGrabber) return false;
+        if (baleStartMode == 0)
+        {
+            return isFirstSeek && (mediaDuration.count() <= 0 || TimeSpan{ static_cast<int64_t>(baleStartMs) * 10000 } <= mediaDuration);
+        }
+        return request.StartPosition() && request.StartPosition().Value().count() > 0 && request.StartPosition().Value() <= mediaDuration;
+    }
+
+    // Bale (bale_start_ms): one fast seek backward-only from the window's end (FFmpegReader::SeekFast, on the video
+    // stream). A keyframe at or after the window's start: the film starts there (actualPosition = it, or the end of
+    // the first clean audio sample, as any fast seek). One before it: no keyframe lies in the window, and this one
+    // is also the one before the place, so the reader stands where a normal seek to the place puts it: the start is
+    // the place, and Media Foundation decodes up to it. Without video (every audio packet starts cleanly): a normal
+    // seek to the place.
+    // Why (Bale, console, H.264 1080p from a far server, 5 resumed starts each): 1.5 s from the jump to PLAYING
+    // landing exactly, 0.15 s landing on a keyframe.
+    HRESULT FFmpegMediaSource::SeekStartWindow(TimeSpan place, TimeSpan& actualPosition)
+    {
+        auto start = std::chrono::steady_clock::now();
+        int64_t placeMs = place.count() / 10000;
+        int64_t fromMs = baleStartFromMs > 0 ? baleStartFromMs : placeMs;
+        int64_t toMs = baleStartToMs > 0 ? baleStartToMs : placeMs;
+        bool window = fromMs <= placeMs && placeMs <= toMs;
+        if (!window) fromMs = toMs = placeMs;
+        const char* result = "exact";
+        TimeSpan landed{ -1 };
+        HRESULT hr = S_OK;
+        if (!currentVideoStream)
+        {
+            result = "exact (no video)";
+            hr = SeekReader(place, actualPosition, false);
+        }
+        else
+        {
+            lastSeek = place;
+            AheadPauseScope aheadPause(this, true);
+            TimeSpan to{ toMs * 10000 };
+            hr = m_pReader->Seek(to, landed, lastPosition, true, currentVideoStream, currentAudioStream, true);
+            // A reader that couldn't seek fast (an earlier read error) seeks normally to the window's end and
+            // reports no landing: then it may stand after the place.
+            if (SUCCEEDED(hr) && landed.count() < 0) hr = E_FAIL;
+            if (SUCCEEDED(hr) && landed >= TimeSpan{ fromMs * 10000 })
+            {
+                actualPosition = landed;
+                result = "keyframe";
+            }
+            else if (SUCCEEDED(hr))
+            {
+                actualPosition = place;
+            }
+            else
+            {
+                // The reader's state after a failed seek is unknown: a normal seek to the place.
+                result = "exact (no keyframe seek)";
+                hr = SeekReader(place, actualPosition, false);
+            }
+        }
+        av_log(nullptr, AV_LOG_INFO, "Bale start: place=%lld window=%lld..%lld%s landed=%lld start=%lld %s on %s Starting ms=%.1f (hr=0x%08X)\n",
+            static_cast<long long>(placeMs), static_cast<long long>(fromMs), static_cast<long long>(toMs), window ? "" : " (ignored: place outside)",
+            static_cast<long long>(landed.count() >= 0 ? landed.count() / 10000 : -1), static_cast<long long>(actualPosition.count() / 10000),
+            result, baleStartMode == 0 ? "the first" : "the first positioned",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), static_cast<unsigned>(hr));
         return hr;
     }
 

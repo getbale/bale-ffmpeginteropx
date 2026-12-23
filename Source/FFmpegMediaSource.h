@@ -424,6 +424,15 @@ namespace winrt::FFmpegInteropX::implementation
         int baleSystemDolbyForFile = -1;
         // 1 = AC-3/E-AC-3 decoded by FFmpeg gets the system decoder's loudness (BaleDolbyLevel.h). 0 = FFmpeg's.
         int baleDolbyLevelMatch = 0;
+        // Bale: where the film opens (OnStarting, SeekStartWindow). bale_start_ms = the place (0 = from the
+        // beginning, as upstream); bale_start_from_ms <= place <= bale_start_to_ms = a window of keyframes that
+        // will do instead (unset: the place itself). bale_start_mode 0 = on the first Starting, 1 = on the first
+        // Starting with a position > 0 (the app sets it).
+        int baleStartMs = 0;
+        int baleStartFromMs = 0;
+        int baleStartToMs = 0;
+        int baleStartMode = 0;
+        bool baleStartDone = false;
         // Bale (with bale_system_decoder_dolby): declare every AC-3/E-AC-3 track with one media type, so
         // bale_audio_switch_feed can switch between them without a Media Foundation switch (the E-AC-3
         // decoder also decodes AC-3). 1 = subtype E-AC-3 for AC-3 tracks too; 2 = also the largest
@@ -512,6 +521,8 @@ namespace winrt::FFmpegInteropX::implementation
         int SwitchAudioFeed(int ordinal);
     private:
         HRESULT SeekReader(const TimeSpan& position, TimeSpan& actualPosition, bool allowFastSeek);
+        bool UseStartWindow(MediaStreamSourceStartingRequest const& request) const;
+        HRESULT SeekStartWindow(TimeSpan place, TimeSpan& actualPosition);
         int baleSubtitleSink = 0;
         // Bale: token of the app's in-band caption decoder (bale_gpu bale_cc_*, BaleCaptionSink.h);
         // video packets of H.264, HEVC and MPEG-2 streams are handed to it. 0 = off.

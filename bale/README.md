@@ -490,6 +490,27 @@ skip heuristic, which needs the session position, is off in this mode. A session
 when set, keeps upstream behaviour. Each such seek logs
 `Bale seek: sessionless fast seek target=.. landed=.. ms`.
 
+## Opening a film at its place
+
+`bale_start_ms` (bale.146; 0..999999999, unset or 0 = from the beginning, as upstream) is where the
+film opens; `bale_start_from_ms` <= place <= `bale_start_to_ms` is a window of keyframes that will
+do instead (unset: the place itself; a window that doesn't hold the place is ignored). The source
+makes one fast seek backward-only from the window's end on the video stream
+(`FFmpegMediaSource::SeekStartWindow`, the same `SeekFast` as above): a keyframe at or after the
+window's start is the start (the keyframe, or the end of the first clean audio sample, as any fast
+seek). A keyframe before it means none lies in the window, and it is also the keyframe before the
+place: the reader then stands where a normal seek to the place puts it, the start is the place, and
+Media Foundation decodes from the keyframe up to it. No second jump. Without video it is a normal
+seek to the place. The start goes to Media Foundation with `SetActualStartPosition`.
+`bale_start_mode` 0 (default) does it on the first Starting (Media Foundation's own, at 0 or without
+a position), so the engine doesn't preroll at 0 first; 1 on the first Starting with a position > 0
+(the app sets it as before; the place is that position), for an engine that doesn't take an actual
+start far from 0 on its first Starting. Later seeks as before. Log: `Bale start: place=P
+window=F..T landed=K start=S keyframe|exact on the first [positioned] Starting ms=..`. Why (Bale,
+console, H.264 1080p from a far server, 5 resumed starts each, medians): 1.5 s from the jump to
+PLAYING landing exactly, 0.15 s landing on a keyframe (keyframes 0.2-6.9 s before the place). Not yet
+checked on the console.
+
 ## Start stack diagnostics option
 
 `bale_debug_start_stack` = `"N"` (0..64, default `"0"` = off) logs the calling thread's stack for the
