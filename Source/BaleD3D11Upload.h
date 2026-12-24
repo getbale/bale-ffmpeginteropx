@@ -171,7 +171,7 @@ public:
         auto unmapStart = BaleUploadTiming::Now();
         source.Unmap();
         timing.Add(BaleUploadTiming::Unmap, BaleUploadTiming::Now() - unmapStart);
-        return Publish(position, surface, params ? "staged grain" : "staged CopyResource", [&](ID3D11Texture2D* texture)
+        return Publish(position, surface, params ? "staged grain" : "staged CopyResource", 0u, [&](ID3D11Texture2D* texture)
             {
                 if (params) ApplyGrain(grain, *params, source.texture.get(), texture);
                 else context->CopyResource(texture, source.texture.get());
@@ -189,7 +189,7 @@ public:
         auto unmapStart = BaleUploadTiming::Now();
         source.Unmap();
         timing.Add(BaleUploadTiming::Unmap, BaleUploadTiming::Now() - unmapStart);
-        return Publish(position, surface, "staged stage", [&](ID3D11Texture2D* texture)
+        return Publish(position, surface, "staged stage", processor.OutputBindFlags(), [&](ID3D11Texture2D* texture)
             {
                 D3D11_TEXTURE2D_DESC sourceDesc{};
                 source.texture->GetDesc(&sourceDesc);
@@ -220,6 +220,15 @@ public:
                     processorReady = true;
                 }
                 winrt::check_hresult(processor.Process(context.get(), landing.get(), 0, texture, color));
+                if (!stageOutputLogged)
+                {
+                    stageOutputLogged = true;
+                    D3D11_TEXTURE2D_DESC outputTextureDesc{};
+                    texture->GetDesc(&outputTextureDesc);
+                    av_log(nullptr, AV_LOG_INFO, "Bale tonemap output format=%s binds=0x%X (software stage)\n",
+                        outputTextureDesc.Format == DXGI_FORMAT_P010 ? "P010" : processor.DithersOutputFormat(DXGI_FORMAT_NV12) ? "NV12 dithered" : "NV12",
+                        outputTextureDesc.BindFlags & ~bindFlags);
+                }
                 return true;
             });
     }
@@ -285,9 +294,10 @@ private:
     // Fills a pooled texture of the SetOutput size with `draw`, then flushes and wraps it in a
     // tracked MF sample. Any failure throws (the provider latches it and fails the stream). A draw that
     // returns false left the texture untouched: it goes back to the pool and the sample is null.
-    // `position` is read only after `draw` succeeded.
+    // `position` is read only after `draw` succeeded. `optionalBindFlags` (a stage's VideoFrameProcessor::
+    // OutputBindFlags) are added to the texture until one with them can't be created; then never again.
     template <typename Draw>
-    MediaStreamSample Publish(const TimeSpan& position, IDirect3DSurface* surface, const char* drawOperation, Draw&& draw)
+    MediaStreamSample Publish(const TimeSpan& position, IDirect3DSurface* surface, const char* drawOperation, UINT optionalBindFlags, Draw&& draw)
     {
         auto stageStart = BaleUploadTiming::Now();
         auto stage = [&](BaleUploadTiming::Stage done)
@@ -303,7 +313,19 @@ private:
             {
                 std::lock_guard lock(samplesMutex);
                 if (texturePool.PooledTextureCount() == 0) createdTextures++;
-                winrt::check_hresult(texturePool.GetUploadTexture(outputDesc.Width, outputDesc.Height, outputDesc.Format, bindFlags, miscFlags, texture));
+                HRESULT hr = E_FAIL;
+                if (optionalBindFlags && !optionalBindsRefused)
+                {
+                    hr = texturePool.GetUploadTexture(outputDesc.Width, outputDesc.Height, outputDesc.Format, bindFlags | optionalBindFlags, miscFlags, texture);
+                    if (FAILED(hr))
+                    {
+                        optionalBindsRefused = true;
+                        av_log(nullptr, AV_LOG_WARNING, "Bale D3D11 upload: output with bind flags 0x%X refused (hr=0x%08X); without them\n",
+                            optionalBindFlags, static_cast<unsigned>(hr));
+                    }
+                }
+                if (FAILED(hr)) hr = texturePool.GetUploadTexture(outputDesc.Width, outputDesc.Height, outputDesc.Format, bindFlags, miscFlags, texture);
+                winrt::check_hresult(hr);
             }
             BaleMemTrackTexture(texture.get(), BaleMemCategory::Dav1dUpload);
             operation = drawOperation;
@@ -460,6 +482,8 @@ private:
     // The grain pass draws into the target (render target); MF reads it.
     UINT bindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     UINT miscFlags = 0;
+    bool optionalBindsRefused = false; // a stage's optional output binds failed once (samplesMutex)
+    bool stageOutputLogged = false;    // producer thread
     // Protected by samplesMutex; totals survive Flush, so each diagnostic is logged once per uploader.
     unsigned issuedSamples = 0;
     unsigned processedSamples = 0;

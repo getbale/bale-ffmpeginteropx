@@ -238,14 +238,19 @@ with `8` logged `Bale tonemap output format=NV12 dithered`, an NV12 media type, 
 dropped frames in three runs; without it, P010 as before. Bale's guard accepted both.
 
 Since bale.147 the stage's output textures also get `D3D11_BIND_UNORDERED_ACCESS` when the loaded
-bale_gpu exports `BALE_TONEMAP_OUTPUT_UAV` (128; `Source/bale_tonemap.h` copied from Bale f1e75854): a
-compute pass then draws outputs as large as the visible source or exactly half as large, 1.5-1.8
-instead of 6.0-6.2 ms a 4K HDR frame (Bale, console, 2026-12-24), without the pixel passes'
-intermediate (8 bytes a pixel of GPU memory). Both pools (D3D11 hardware decode and the rav1g route)
-ask through `VideoFrameProcessor::OutputBindFlags`; when such a texture can't be created
-(`Bale texture pool: output with bind flags 0x80 refused`), the pool takes textures without it from
-then on and the stage uses its pixel passes. The output line adds `binds=0x80` or `binds=0x0`.
-Bit 64 (`INPUT_DECODER_SRV`) is retired in that header and unused here. Not yet checked on the console.
+bale_gpu exports `BALE_TONEMAP_OUTPUT_UAV` (128; `Source/bale_tonemap.h` copied from Bale 61a98520): a
+compute pass then draws outputs as large as the visible source or half as large (rounded down to
+even sizes), 1.5-1.8 instead of 6.0-6.2 ms a 4K HDR frame (Bale, console, 2026-12-24), without the
+pixel passes' intermediate (8 bytes a pixel of GPU memory). All three stage output pools ask through
+`VideoFrameProcessor::OutputBindFlags`: D3D11 hardware decode and the rav1g route since bale.147, the
+software-decoded frames through the stage (`BaleD3D11Upload::CreateProcessedSample`, not its grain and
+copy outputs) since bale.148. When such a texture can't be created (`Bale texture pool: output with
+bind flags 0x80 refused`, `Bale D3D11 upload: output with bind flags 0x80 refused`), the pool takes
+textures without it from then on and the stage uses its pixel passes. The output line adds
+`binds=0x80` or `binds=0x0` (`... (software stage)` on the software route). Bit 64
+(`INPUT_DECODER_SRV`) is retired in that header and unused here. Console (Bale, bale.147):
+hardware-decoded HEVC (4K HDR10 60 fps, HLG, 4K60 SDR, 1080p HDR10, 3840x1606) draws with the compute
+pass, no missed frames, pictures as before. The software route is not yet checked on the console.
 
 ### Retired debug options
 

@@ -47,9 +47,9 @@ uint32_t bale_tonemap_abi_version(void); /* returns 1 */
 /* Bit 64 is retired (Bale 2026-11-24) and stays unused: wrappers 2.1.0-bale.64 to bale.75 read it as
    permission for shader-readable decoder pools. apply always copies a decoder array slice first. */
 /* OUTPUT_UAV (Bale 2026-12-24): the stage is faster when the output texture also has
-   D3D11_BIND_UNORDERED_ACCESS. A compute pass then draws outputs as large as the visible source or exactly
-   half as large on both axes, without the pixel passes' intermediate (8 bytes a pixel of GPU memory); every
-   other output, and one without the bind, is drawn by the pixel passes as before. */
+   D3D11_BIND_UNORDERED_ACCESS. A compute pass then draws outputs as large as the visible source or half as
+   large on both axes (rounded down to even numbers), without the pixel passes' intermediate (8 bytes a pixel of
+   GPU memory); every other output, and one without the bind, is drawn by the pixel passes as before. */
 #define BALE_TONEMAP_OUTPUT_UAV 128u
 uint32_t bale_tonemap_output_formats(void); /* returns NV12 | P010 | DOWNSCALE | INPUT_NV12 | SDR709 | NV12_DITHERED |
                                                OUTPUT_UAV */
