@@ -260,6 +260,13 @@ public:
             (api.outputFormats() & BALE_TONEMAP_OUTPUT_P010) != 0;
     }
 
+    // OUTPUT_UAV (Bale 2026-12-24): a compute pass draws outputs with unordered access, 1.5-1.8 instead of 6.0-6.2
+    // ms a 4K HDR frame (console); without the bind the pixel passes draw as before.
+    UINT OutputBindFlags() const override
+    {
+        return (Capabilities() & BALE_TONEMAP_OUTPUT_UAV) ? D3D11_BIND_UNORDERED_ACCESS : 0u;
+    }
+
     bool DithersOutputFormat(DXGI_FORMAT format) const override
     {
         return format == DXGI_FORMAT_NV12 && (Capabilities() & BALE_TONEMAP_OUTPUT_NV12_DITHERED) != 0;

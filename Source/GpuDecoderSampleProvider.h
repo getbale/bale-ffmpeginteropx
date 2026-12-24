@@ -1380,7 +1380,8 @@ private:
                     if (!returned) outputTextureOverruns++;
                 }
                 winrt::check_hresult(processedTexturePool->GetTexture(outputWidth, outputHeight, outputFormat,
-                    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, output));
+                    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, frameProcessor ? frameProcessor->OutputBindFlags() : 0u,
+                    outputBindsRefused, output));
                 playerTexturesCreated.store(processedTexturePool->CreatedCount());
             }
             BaleMemTrackTexture(output.get(), frameProcessor ? BaleMemCategory::ToneMapOutput : BaleMemCategory::OtherTextures);
@@ -1642,6 +1643,7 @@ private:
     // Stream data errors resynced since the last frame out; one more fails the stream.
     static constexpr uint32_t MaxDataErrorResyncs = 3;
     std::atomic<uint32_t> dataErrorResyncs{ 0 };
+    bool outputBindsRefused = false; // the frame processor's optional output binds (samplesMutex)
     // With a decoder that goes on after damage (ContinuesAfterStreamDataError): units failed in a row with no
     // frame out (framesMutex). After this many the chain of references is broken anyway, so the provider
     // resyncs as with any other decoder and skips the units up to the next key frame (they would all fail):

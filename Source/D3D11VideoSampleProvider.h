@@ -613,14 +613,15 @@ private:
                 std::lock_guard lock(samplesMutex);
                 if (!processedTexturePool) processedTexturePool = std::make_shared<TexturePool>(device, 5);
                 winrt::check_hresult(processedTexturePool->GetTexture(processedWidth, processedHeight, ProcessedOutputDxgiFormat(),
-                    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, output));
+                    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, frameProcessor->OutputBindFlags(), outputBindsRefused, output));
             }
             BaleMemTrackTexture(output.get(), BaleMemCategory::ToneMapOutput);
             if (!outputFormatLogged)
             {
                 outputFormatLogged = true;
-                av_log(nullptr, AV_LOG_INFO, "Bale tonemap output format=%s\n", outputP010 ? "P010"
-                    : frameProcessor->DithersOutputFormat(DXGI_FORMAT_NV12) ? "NV12 dithered" : "NV12");
+                av_log(nullptr, AV_LOG_INFO, "Bale tonemap output format=%s binds=0x%X\n", outputP010 ? "P010"
+                    : frameProcessor->DithersOutputFormat(DXGI_FORMAT_NV12) ? "NV12 dithered" : "NV12",
+                    outputBindsRefused ? 0u : frameProcessor->OutputBindFlags());
             }
 
             auto multithread = device.try_as<ID3D10Multithread>();
@@ -666,6 +667,7 @@ private:
 
     bool outputP010 = false;
     bool outputFormatLogged = false;
+    bool outputBindsRefused = false; // the processor's optional output binds (samplesMutex)
     std::unique_ptr<VideoFrameProcessor> frameProcessor;
     bool processorInitialized = false;
     bool poolLogged = false;

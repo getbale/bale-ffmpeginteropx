@@ -124,6 +124,10 @@ public:
     // Whether Process dithers when it writes this format (an 8-bit output of higher-precision
     // results without banding). Default: no.
     virtual bool DithersOutputFormat(DXGI_FORMAT format) const { UNREFERENCED_PARAMETER(format); return false; }
+    // D3D11_BIND_* flags beyond RENDER_TARGET | SHADER_RESOURCE that make Process faster on its output (e.g.
+    // UNORDERED_ACCESS for a compute pass). Optional: the output may come without them when the device can't
+    // create such a texture, and Process must still work then. Default: none.
+    virtual UINT OutputBindFlags() const { return 0; }
 
     // The processed output format: P010 whenever the processor can write it, so processed video keeps
     // 10 bits, NV12 otherwise. With an 8-bit output depth requested (an 8-bit display), NV12 when the

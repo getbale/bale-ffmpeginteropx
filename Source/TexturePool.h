@@ -129,6 +129,23 @@ public:
         return hr;
     }
 
+    // Bale: GetTexture with optionalBindFlags added while `optionalRefused` is false. When a texture with them
+    // can't be created, sets it and takes one without them, from then on (the pool is cleared once, as for any
+    // other change of description).
+    HRESULT GetTexture(UINT width, UINT height, DXGI_FORMAT format, UINT bindFlags, UINT optionalBindFlags, bool& optionalRefused,
+        winrt::com_ptr<ID3D11Texture2D>& result)
+    {
+        if (optionalBindFlags && !optionalRefused)
+        {
+            auto hr = GetTexture(width, height, format, bindFlags | optionalBindFlags, result);
+            if (SUCCEEDED(hr)) return hr;
+            optionalRefused = true;
+            av_log(nullptr, AV_LOG_WARNING, "Bale texture pool: output with bind flags 0x%X refused (hr=0x%08X); without them\n",
+                optionalBindFlags, static_cast<unsigned>(hr));
+        }
+        return GetTexture(width, height, format, bindFlags, result);
+    }
+
     // Diagnostics for GetTexture pools (caller holds its pool mutex).
     uint32_t CreatedCount() const { return createdCount; }
     uint32_t ReusedCount() const { return reusedCount; }

@@ -237,6 +237,16 @@ Console (Series X, 24 bpp SDR display, bale.61, Bale 0.1.700, 2026-11-19): a 4K 
 with `8` logged `Bale tonemap output format=NV12 dithered`, an NV12 media type, 24.0 fps and no
 dropped frames in three runs; without it, P010 as before. Bale's guard accepted both.
 
+Since bale.147 the stage's output textures also get `D3D11_BIND_UNORDERED_ACCESS` when the loaded
+bale_gpu exports `BALE_TONEMAP_OUTPUT_UAV` (128; `Source/bale_tonemap.h` copied from Bale f1e75854): a
+compute pass then draws outputs as large as the visible source or exactly half as large, 1.5-1.8
+instead of 6.0-6.2 ms a 4K HDR frame (Bale, console, 2026-12-24), without the pixel passes'
+intermediate (8 bytes a pixel of GPU memory). Both pools (D3D11 hardware decode and the rav1g route)
+ask through `VideoFrameProcessor::OutputBindFlags`; when such a texture can't be created
+(`Bale texture pool: output with bind flags 0x80 refused`), the pool takes textures without it from
+then on and the stage uses its pixel passes. The output line adds `binds=0x80` or `binds=0x0`.
+Bit 64 (`INPUT_DECODER_SRV`) is retired in that header and unused here. Not yet checked on the console.
+
 ### Retired debug options
 
 `bale_tonemap_output` (0–15) and `bale_tonemap_format` (0–3) were debug switches used to
