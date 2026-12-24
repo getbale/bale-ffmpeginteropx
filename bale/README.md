@@ -508,8 +508,12 @@ a position), so the engine doesn't preroll at 0 first; 1 on the first Starting w
 start far from 0 on its first Starting. Later seeks as before. Log: `Bale start: place=P
 window=F..T landed=K start=S keyframe|exact on the first [positioned] Starting ms=..`. Why (Bale,
 console, H.264 1080p from a far server, 5 resumed starts each, medians): 1.5 s from the jump to
-PLAYING landing exactly, 0.15 s landing on a keyframe (keyframes 0.2-6.9 s before the place). Not yet
-checked on the console.
+PLAYING landing exactly, 0.15 s landing on a keyframe (keyframes 0.2-6.9 s before the place). Console
+(Bale, bale.146, media engine): mode 0 works; a film resumed at 1210.6 s opened on the keyframe at
+1213.4 s (`keyframe on the first Starting`, hr 0), the engine's first position was 1213.41 s, no
+extra seek. Mode 1 is not needed (Bale keeps it as a debug path). The engine's clock reads 0 right
+after the open and jumps to the reported start with the first picture, so an app that keeps a
+mount paused (no picture yet) still has to seek there itself.
 
 ## Start stack diagnostics option
 
