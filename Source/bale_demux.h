@@ -19,9 +19,10 @@
    - VFW (V_MS/VFW/FOURCC) video: block timestamps are decode order: dts = the block timestamp, pts
      BALE_DEMUX_NOPTS, except MPEG-4 B-VOPs (first VOP's vop_coding_type 2), which get pts = dts as FFmpeg's
      generic layer gives them;
-   - CodecDelay is subtracted from every audio timestamp (rounded half up to ticks) and given as
+   - CodecDelay is subtracted from every timestamp (rounded half up to ticks); for audio it is also given as
      initial_padding and as skip_samples on the first packet; DiscardPadding becomes discard_padding on
-     the block's last frame and the duration is left as the container states it;
+     the block's last frame (a negative one skip_samples on its first frame) and the duration is left as the
+     container states it;
    - other video dts is BALE_DEMUX_NOPTS (Matroska stores none; FFmpeg's guessed dts comes from its generic
      layer and the wrapper does not use it), audio/subtitle dts = pts;
    - after a seek, audio and video packets before the seek track's first keyframe are dropped; packets
@@ -59,11 +60,12 @@
 
    Stream timings (start_time, duration, format start/duration) are FFmpeg's after avformat_find_stream_info
    (measured with ffprobe 9.0.2 on real files; libavformat's update_stream_timings/fill_all_stream_timings):
-   - the probe window is what find_stream_info reads: from the start until every audio/video track has 8
-     packets (at most 2000 packets or max_packet_bytes queued) and, within FFmpeg's default bounds (5 MB of
-     packet data, one audio/video stream spanning 5 s, at most 20000 packets), until every PGS track (FFmpeg
-     decodes one for its size) and every MPEG-1/2/4 video track without extradata has a packet; MPEG-TS, and
-     files with a stream FFmpeg has no codec for (an attachment of another MIME type), read to those bounds.
+   - the probe window: from the start until every audio/video track has 8 packets (at most 2000 packets or
+     max_packet_bytes queued) and, within FFmpeg's default bounds (5 MB of packet data, one audio/video stream
+     spanning 5 s, at most 20000 packets), until every MPEG-1/2/4 video track without extradata has a packet;
+     MPEG-TS reads to those bounds. FFmpeg also reads on until every PGS track has a packet (it decodes one for
+     its size), and to the bounds in a file with a stream it has no codec for (an attachment of another MIME
+     type): only with BALE_DEMUX_CFG_WHOLE_PROBE, for comparisons, as playback needs neither.
      The window's packets stay queued for read_packet; on a forward-only source nothing is read twice;
    - own start: audio/video, the earliest pts among the track's first packets plus its skipped samples
      (rescaled, rounded); subtitles and data, their first packet's pts in the window; MPEG-TS audio/video,
@@ -240,6 +242,8 @@ typedef struct BaleDemuxAlloc {
 /* BaleDemuxConfig.flags */
 #define BALE_DEMUX_CFG_EAGER_INDEX 1u /* read the seek index (Cues) at open; default: on the first seek, as
                                          FFmpeg (saves one remote range read at open on direct play) */
+#define BALE_DEMUX_CFG_WHOLE_PROBE 2u /* read FFmpeg's whole probe window ("Stream timings" above), up to 5 MB
+                                         more at open: to compare every value with FFmpeg's */
 
 /* Limits; 0 = the default given. Each is a bound for malformed input, not a buffer that is allocated. */
 typedef struct BaleDemuxConfig {
@@ -327,7 +331,8 @@ typedef struct BaleDemuxTrack {
     uint32_t trailing_padding;       /* 120: samples, 0 (MKV states it per block, see packet) */
     uint32_t seek_preroll;           /* 124: samples (SeekPreRoll), = codecpar.seek_preroll */
     uint32_t width;                  /* 128: video PixelWidth; VobSub canvas (CodecPrivate "size:"); PGS: the
-                                             video size of its first packet in the probe window; 0 for cover
+                                             video size of its first packet, 0 when the probe window has
+                                             none (each packet states it, too); 0 for cover
                                              art (its bytes are not read at open) */
     uint32_t height;                 /* 132 */
     int32_t rotation;                /* 136: display matrix degrees, av_display_rotation_get sign (MKV
@@ -403,9 +408,11 @@ typedef struct BaleDemuxPacket {
     uint32_t reserved0;              /*  76: zero */
     const uint8_t* new_extradata;    /*  80: AV_PKT_DATA_NEW_EXTRADATA (MP4 stsd change, later), NULL */
     uint64_t new_extradata_size;     /*  88 */
-    const uint8_t* block_additional; /*  96: Matroska BlockAdditional (first BlockMore), NULL */
+    const uint8_t* block_additional; /*  96: Matroska BlockAdditional: the HDR10+ BlockMore, else
+                                             the first, NULL */
     uint64_t block_additional_size;  /* 104 */
-    uint64_t block_add_id;           /* 112: its BlockAddID (4 = ITU-T T.35, HDR10+ in WebM) */
+    uint64_t block_add_id;           /* 112: its BlockAddID (4 = ITU-T T.35 (HDR10+), also when a
+                                             BlockAdditionMapping gives T.35 another ID) */
     uint32_t reserved[6];            /* 120: zero */
 } BaleDemuxPacket;                   /* 144 */
 

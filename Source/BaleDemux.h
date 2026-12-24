@@ -181,8 +181,10 @@ public:
         long long openMs = 0; // bale_demux_open alone
     };
 
-    // Probes `view` and opens bale_demux on it, for the BALE_DEMUX_FORMAT_* bits in `formats`. Logs nothing.
-    static OpenResult OpenSession(winrt::com_ptr<IStream> const& view, int formats, AVIOInterruptCB const& interrupt = {})
+    // Probes `view` and opens bale_demux on it, for the BALE_DEMUX_FORMAT_* bits in `formats`, with the
+    // BALE_DEMUX_CFG_* `configFlags` (0 = the defaults). Logs nothing.
+    static OpenResult OpenSession(winrt::com_ptr<IStream> const& view, int formats, AVIOInterruptCB const& interrupt = {},
+        uint32_t configFlags = 0)
     {
         OpenResult opened;
         auto fail = [&opened](OpenStep step, int code)
@@ -221,7 +223,10 @@ public:
         alloc.release = Release;
 
         auto start = std::chrono::steady_clock::now();
-        int32_t result = api.open(&io, &alloc, nullptr, session->format, &session->handle);
+        BaleDemuxConfig config{};
+        config.struct_size = sizeof(BaleDemuxConfig);
+        config.flags = configFlags;
+        int32_t result = api.open(&io, &alloc, configFlags ? &config : nullptr, session->format, &session->handle);
         opened.openMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         if (result < 0 || !session->handle)
         {
@@ -500,7 +505,9 @@ private:
         {
             return nullptr; // SecondView logged why
         }
-        auto opened = OpenSession(view, formats);
+        // The comparison reads FFmpeg's whole probe window, so the values that need it (a PGS track's picture size)
+        // compare too; playback doesn't (BaleDemuxReader).
+        auto opened = OpenSession(view, formats, {}, BALE_DEMUX_CFG_WHOLE_PROBE);
         if (opened.step == NotProbed)
         {
             av_log(nullptr, AV_LOG_INFO, "Bale demux: not probed as a supported format (%u)\n", static_cast<unsigned>(opened.code));

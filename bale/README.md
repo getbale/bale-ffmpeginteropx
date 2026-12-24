@@ -1534,6 +1534,10 @@ Text fields are compared and logged as CRC-32 only; titles and file names never 
 Expected difference (counted in `expected=`, not a mismatch): an MPEG-2 video track where bale_demux
 passes CodecPrivate as extradata and FFmpeg has none (fields 14/15 skipped, one `expected` line).
 `codec` 0 (not in ABI 1's lists) or an unmapped value logs `not mapped` instead of a comparison.
+Since bale.147 the comparison opens bale_demux with `BALE_DEMUX_CFG_WHOLE_PROBE` (`Source/bale_demux.h`
+from Bale 942cc8d1): playback no longer reads on at open (up to 5 MB) until every PGS track has a
+packet, so without the flag a PGS track's picture size (fields 110/111) would differ from FFmpeg's,
+which reads that far. Playback (`bale_demux=2`) opens without it.
 
 ### Built context
 
