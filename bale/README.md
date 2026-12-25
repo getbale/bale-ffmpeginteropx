@@ -1734,12 +1734,12 @@ No payload is copied and no thread added. Not run on the console yet.
 ## Packet source option (bale_packet_source)
 
 The app can hand the wrapper a ready packet source: a C function table and an object behind it, as
-`Source/packet_source.h` describes. The wrapper reads and seeks it instead of libavformat; libavcodec and the
+`Source/huitzil_packet_source.h` describes. The wrapper reads and seeks it instead of libavformat; libavcodec and the
 system decoders work as before. `Source/PacketSourceReader.h` is the reader, `Source/PacketSourceContext.h` builds
 the `AVFormatContext` the sample providers need.
 
-- `bale_packet_source_api`: the address of the `pks_api` table.
-- `bale_packet_source`: the address of the `pks_source` object.
+- `bale_packet_source_api`: the address of the `huitzil_pks_api` table.
+- `bale_packet_source`: the address of the `huitzil_pks_source` object.
 
 Both are decimal, 1 to 20 digits, not zero. Only one of them, zero or anything else fails with `E_INVALIDARG`.
 Unset = upstream behaviour. The values are never logged.
@@ -1768,12 +1768,12 @@ Results of a read:
 
 | result | effect |
 |---|---|
-| `PKS_END`, `PKS_END_EMPTY` | end of the stream |
-| `PKS_E_DATA` | retried, counted against `SkipErrors` |
-| `PKS_E_INTERRUPTED` | nothing: a seek interrupted the read, and the packet comes with the next one |
+| `HUITZIL_PKS_END`, `HUITZIL_PKS_END_EMPTY` | end of the stream |
+| `HUITZIL_PKS_E_DATA` | retried, counted against `SkipErrors` |
+| `HUITZIL_PKS_E_INTERRUPTED` | nothing: a seek interrupted the read, and the packet comes with the next one |
 | any other | ends reading until a seek |
 
-A seek interrupts a read that waits for data. One that fails (`PKS_E_NOT_LISTED` or another error) keeps the
+A seek interrupts a read that waits for data. One that fails (`HUITZIL_PKS_E_NOT_LISTED` or another error) keeps the
 buffered packets. Closing the media source cancels the source first, so it doesn't wait for a blocked read.
 
     Packet source: opened streams=%d landed_us=%lld duration_us=%lld
@@ -1785,8 +1785,8 @@ Steps, and the code after them (0 where none is named; stream is -1 outside a tr
 | step | meaning | code |
 |---|---|---|
 | 1 | null, too small or incomplete table, not version 1, or no object | |
-| 2 | `wait_open` failed | `PKS_*` |
-| 3 | `track` failed | `PKS_*` |
+| 2 | `wait_open` failed | `HUITZIL_PKS_*` |
+| 3 | `track` failed | `HUITZIL_PKS_*` |
 | 4 | no track, or a second one of a kind | number of tracks |
 | 5 | unknown kind, codec or packaging, time base out of range, or no `landed_us` | |
 | 6 | extradata missing or not in the stated form | |

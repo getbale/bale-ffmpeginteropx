@@ -18,12 +18,12 @@ extern "C"
 
 #include "PacketReader.h"
 #include "PacketSourceContext.h"
-#include "packet_source.h"
+#include "huitzil_packet_source.h"
 
-static_assert(PKS_KEY == AV_PKT_FLAG_KEY && PKS_CORRUPT == AV_PKT_FLAG_CORRUPT, "pks_packet.flags must be AV_PKT_FLAG_* values");
+static_assert(HUITZIL_PKS_KEY == AV_PKT_FLAG_KEY && HUITZIL_PKS_CORRUPT == AV_PKT_FLAG_CORRUPT, "huitzil_pks_packet.flags must be AV_PKT_FLAG_* values");
 static_assert(AV_INPUT_BUFFER_PADDING_SIZE <= 64, "a packet source pads its payloads with 64 bytes");
 
-// Plays from a packet source the app supplies (packet_source.h: a function table and an object) in place of
+// Plays from a packet source the app supplies (huitzil_packet_source.h: a function table and an object) in place of
 // libavformat, with the context PacketSourceContext.h builds.
 //
 // Ownership: Open takes a reference of its own, Close gives it back. Packets outlive both: their buffers need only
@@ -46,7 +46,7 @@ public:
     // Opens `source` and builds the context to play from: 0, or a negative AVERROR with `reader` and *context null
     // and the source's references as before. Waits for the source to open if the app hasn't. *context is for
     // avformat_free_context, after Close.
-    static int Open(const pks_api* api, pks_source* source, PacketSourceContext::VideoParams videoParams,
+    static int Open(const huitzil_pks_api* api, huitzil_pks_source* source, PacketSourceContext::VideoParams videoParams,
         std::shared_ptr<PacketSourceReader>& reader, AVFormatContext** context) noexcept
     {
         reader = nullptr;
@@ -94,10 +94,10 @@ public:
     {
         std::lock_guard lock(callMutex);
         if (!handle) return AVERROR_EXIT;
-        pks_packet source{};
-        source.struct_size = sizeof(pks_packet);
+        huitzil_pks_packet source{};
+        source.struct_size = sizeof(huitzil_pks_packet);
         int32_t result = api->read(handle, &source);
-        int error = result == PKS_OK ? FillPacket(context, source, packet) : PacketSourceContext::ErrorFor(result);
+        int error = result == HUITZIL_PKS_OK ? FillPacket(context, source, packet) : PacketSourceContext::ErrorFor(result);
         if (error < 0)
         {
             av_packet_unref(packet);
@@ -110,7 +110,7 @@ public:
 
     // The source lands on the last keyframe at or before the target, whatever min and flags ask for: it has no way
     // to state them. So a forward fast seek may land before min, which FFmpegReader accepts for a context with a url.
-    // After PKS_E_NOT_LISTED it plays on where it was; its other errors stay until a seek succeeds.
+    // After HUITZIL_PKS_E_NOT_LISTED it plays on where it was; its other errors stay until a seek succeeds.
     int Seek(AVFormatContext* context, int stream, int64_t, int64_t ts, int64_t max, int) override
     {
         std::lock_guard lock(callMutex);
@@ -121,7 +121,7 @@ public:
         int64_t target = av_rescale_q_rnd((std::min)(ts, max), context->streams[stream]->time_base, AVRational{ 1, AV_TIME_BASE }, AV_ROUND_UP);
         int64_t landed = 0;
         int32_t result = api->seek(handle, target, 0, &landed);
-        if (result == PKS_OK) return 0;
+        if (result == HUITZIL_PKS_OK) return 0;
         seekErrors++;
         return PacketSourceContext::ErrorFor(result);
     }
@@ -170,13 +170,13 @@ private:
         void* token;
     };
 
-    PacketSourceReader(const pks_api* api, pks_source* source)
+    PacketSourceReader(const huitzil_pks_api* api, huitzil_pks_source* source)
         : api(api), handle(source)
     {
         api->retain(source);
     }
 
-    static int OpenImpl(const pks_api* api, pks_source* source, PacketSourceContext::VideoParams videoParams,
+    static int OpenImpl(const huitzil_pks_api* api, huitzil_pks_source* source, PacketSourceContext::VideoParams videoParams,
         std::shared_ptr<PacketSourceReader>& reader, AVFormatContext** context, PacketSourceContext::Failure& failure)
     {
         if (!source || !IsUsable(api))
@@ -185,10 +185,10 @@ private:
             return AVERROR(EINVAL);
         }
         std::shared_ptr<PacketSourceReader> self(new PacketSourceReader(api, source));
-        pks_info info{};
-        info.struct_size = sizeof(pks_info);
+        huitzil_pks_info info{};
+        info.struct_size = sizeof(huitzil_pks_info);
         int32_t opened = api->wait_open(source, &info);
-        if (opened != PKS_OK)
+        if (opened != HUITZIL_PKS_OK)
         {
             failure.step = PacketSourceContext::WaitOpen;
             failure.code = opened;
@@ -203,13 +203,13 @@ private:
         return 0;
     }
 
-    static bool IsUsable(const pks_api* api)
+    static bool IsUsable(const huitzil_pks_api* api)
     {
-        return api && api->struct_size >= sizeof(pks_api) && api->version == 1 && api->wait_open && api->track && api->read &&
+        return api && api->struct_size >= sizeof(huitzil_pks_api) && api->version == 1 && api->wait_open && api->track && api->read &&
             api->seek && api->interrupt_read && api->cancel && api->retain && api->release && api->free_packet;
     }
 
-    int FillPacket(const AVFormatContext* context, const pks_packet& source, AVPacket* packet) const
+    int FillPacket(const AVFormatContext* context, const huitzil_pks_packet& source, AVPacket* packet) const
     {
         int error = TakePayload(source, packet);
         if (error < 0) return error;
@@ -220,7 +220,7 @@ private:
         packet->dts = source.dts;
         packet->duration = source.duration == INT64_MIN ? 0 : source.duration;
         packet->pos = -1;
-        packet->flags = static_cast<int>(source.flags & (PKS_KEY | PKS_CORRUPT));
+        packet->flags = static_cast<int>(source.flags & (HUITZIL_PKS_KEY | HUITZIL_PKS_CORRUPT));
 
         if (source.new_extradata_size == 0) return 0;
         if (!source.new_extradata || source.new_extradata_size > MaxSize) return AVERROR_INVALIDDATA;
@@ -234,7 +234,7 @@ private:
 
     // After success the packet owns the payload, so unreferencing it frees the token. After an error the token has
     // been freed here.
-    int TakePayload(const pks_packet& source, AVPacket* packet) const
+    int TakePayload(const huitzil_pks_packet& source, AVPacket* packet) const
     {
         if (source.size == 0 || source.size > MaxSize || !source.data || !source.token)
         {
@@ -274,10 +274,10 @@ private:
     static constexpr size_t Padding = 64; // zero bytes the source keeps after each payload
     static constexpr uint64_t MaxSize = INT_MAX - Padding;
 
-    const pks_api* const api;
+    const huitzil_pks_api* const api;
     std::mutex callMutex;          // before handleMutex
     std::mutex handleMutex;
-    pks_source* handle;            // written under both, null once closed
+    huitzil_pks_source* handle;            // written under both, null once closed
     bool opened = false;           // written before the reader is shared
     long long packets = 0;         // the counters: under callMutex
     long long errors = 0;

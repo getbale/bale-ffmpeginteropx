@@ -13,11 +13,11 @@ extern "C"
 }
 
 #include "BaleStreamParams.h"
-#include "packet_source.h"
+#include "huitzil_packet_source.h"
 
-static_assert(INT64_MIN == AV_NOPTS_VALUE, "packet_source.h and FFmpeg share the unknown timestamp");
+static_assert(INT64_MIN == AV_NOPTS_VALUE, "huitzil_packet_source.h and FFmpeg share the unknown timestamp");
 
-// Builds an AVFormatContext from the tracks of an open packet source (packet_source.h), for PacketSourceReader.h
+// Builds an AVFormatContext from the tracks of an open packet source (huitzil_packet_source.h), for PacketSourceReader.h
 // to play from. At most one video track (H.264, HEVC) and one audio track (AAC, AC-3, E-AC-3).
 //
 // The context has no demuxer behind it (pb and priv_data are null): free it with avformat_free_context, never with
@@ -34,8 +34,8 @@ public:
     enum FailStep
     {
         Api = 1,          // the function table's size, version or a missing function
-        WaitOpen = 2,     // wait_open (code: PKS_*)
-        TrackCall = 3,    // track (code: PKS_*)
+        WaitOpen = 2,     // wait_open (code: HUITZIL_PKS_*)
+        TrackCall = 3,    // track (code: HUITZIL_PKS_*)
         TrackList = 4,    // no track, or a second one of a kind (code: how many tracks)
         TrackValue = 5,   // unknown kind, codec or packaging, or a value out of range
         Extradata = 6,    // missing, or not in the form the packaging states
@@ -53,7 +53,7 @@ public:
     };
 
     // Returns 0 and a context, or a negative AVERROR with *out null and `failure` set.
-    static int Build(const pks_api* api, pks_source* source, const pks_info& info, VideoParams videoParams,
+    static int Build(const huitzil_pks_api* api, huitzil_pks_source* source, const huitzil_pks_info& info, VideoParams videoParams,
         AVFormatContext** out, Failure& failure)
     {
         *out = nullptr;
@@ -66,17 +66,17 @@ public:
         return 0;
     }
 
-    // The AVERROR for a PKS_* result other than PKS_OK (negative).
+    // The AVERROR for a HUITZIL_PKS_* result other than HUITZIL_PKS_OK (negative).
     static int ErrorFor(int32_t result)
     {
         switch (result)
         {
-        case PKS_END:
-        case PKS_END_EMPTY: return AVERROR_EOF;
-        case PKS_E_DATA: return AVERROR_INVALIDDATA;
-        case PKS_E_CANCELLED: return AVERROR_EXIT;
-        case PKS_E_NOMEM: return AVERROR(ENOMEM);
-        case PKS_E_INTERRUPTED: return AVERROR(EINTR);
+        case HUITZIL_PKS_END:
+        case HUITZIL_PKS_END_EMPTY: return AVERROR_EOF;
+        case HUITZIL_PKS_E_DATA: return AVERROR_INVALIDDATA;
+        case HUITZIL_PKS_E_CANCELLED: return AVERROR_EXIT;
+        case HUITZIL_PKS_E_NOMEM: return AVERROR(ENOMEM);
+        case HUITZIL_PKS_E_INTERRUPTED: return AVERROR(EINTR);
         default: return AVERROR(EIO);
         }
     }
@@ -94,7 +94,7 @@ private:
         return error;
     }
 
-    static int BuildImpl(const pks_api* api, pks_source* source, const pks_info& info, VideoParams videoParams,
+    static int BuildImpl(const huitzil_pks_api* api, huitzil_pks_source* source, const huitzil_pks_info& info, VideoParams videoParams,
         AVFormatContext* context, Failure& failure)
     {
         // Before the streams: avformat_new_stream sets them up as a demuxer's only when there is an iformat.
@@ -122,17 +122,17 @@ private:
         for (uint32_t i = 0; i < info.track_count; i++)
         {
             failure.stream = static_cast<int>(i);
-            pks_track track{};
-            track.struct_size = sizeof(pks_track);
+            huitzil_pks_track track{};
+            track.struct_size = sizeof(huitzil_pks_track);
             int32_t result = api->track(source, i, &track);
-            if (result != PKS_OK) return Fail(failure, TrackCall, result, ErrorFor(result));
-            if (track.kind != PKS_VIDEO && track.kind != PKS_AUDIO) return Fail(failure, TrackValue);
-            bool& seen = track.kind == PKS_VIDEO ? hasVideo : hasAudio;
+            if (result != HUITZIL_PKS_OK) return Fail(failure, TrackCall, result, ErrorFor(result));
+            if (track.kind != HUITZIL_PKS_VIDEO && track.kind != HUITZIL_PKS_AUDIO) return Fail(failure, TrackValue);
+            bool& seen = track.kind == HUITZIL_PKS_VIDEO ? hasVideo : hasAudio;
             if (seen) return Fail(failure, TrackList, ClampToInt(info.track_count));
             seen = true;
             int error = AddStream(track, videoParams, context, failure);
             if (error < 0) return error;
-            if (track.kind == PKS_VIDEO) AlignStartTime(context->streams[i], context);
+            if (track.kind == HUITZIL_PKS_VIDEO) AlignStartTime(context->streams[i], context);
         }
         return 0;
     }
@@ -149,7 +149,7 @@ private:
         if (start - context->start_time >= -1 && start - context->start_time <= 1) context->start_time = start;
     }
 
-    static int AddStream(const pks_track& track, VideoParams videoParams, AVFormatContext* context, Failure& failure)
+    static int AddStream(const huitzil_pks_track& track, VideoParams videoParams, AVFormatContext* context, Failure& failure)
     {
         AVCodecID codecId = CodecId(track);
         if (codecId == AV_CODEC_ID_NONE || track.tb_num == 0 || track.tb_den == 0 || track.tb_num > INT_MAX || track.tb_den > INT_MAX)
@@ -160,25 +160,25 @@ private:
         if (!stream) return AVERROR(ENOMEM);
         stream->time_base = { static_cast<int>(track.tb_num), static_cast<int>(track.tb_den) };
         stream->start_time = track.start;
-        stream->codecpar->codec_type = track.kind == PKS_VIDEO ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO;
+        stream->codecpar->codec_type = track.kind == HUITZIL_PKS_VIDEO ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO;
         stream->codecpar->codec_id = codecId;
         if (track.extradata_size > 0 && !track.extradata) return Fail(failure, Extradata);
         int error = BaleStreamParams::SetExtradata(stream->codecpar, track.extradata, track.extradata_size);
         if (error < 0) return Fail(failure, Extradata, 0, error);
-        return track.kind == PKS_VIDEO ? FillVideo(track, videoParams, stream, failure) : FillAudio(track, stream->codecpar, failure);
+        return track.kind == HUITZIL_PKS_VIDEO ? FillVideo(track, videoParams, stream, failure) : FillAudio(track, stream->codecpar, failure);
     }
 
     // NONE when the codec is unknown or not of the track's kind.
-    static AVCodecID CodecId(const pks_track& track)
+    static AVCodecID CodecId(const huitzil_pks_track& track)
     {
-        bool video = track.kind == PKS_VIDEO;
+        bool video = track.kind == HUITZIL_PKS_VIDEO;
         switch (track.codec)
         {
-        case PKS_H264: return video ? AV_CODEC_ID_H264 : AV_CODEC_ID_NONE;
-        case PKS_HEVC: return video ? AV_CODEC_ID_HEVC : AV_CODEC_ID_NONE;
-        case PKS_AAC: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_AAC;
-        case PKS_AC3: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_AC3;
-        case PKS_EAC3: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_EAC3;
+        case HUITZIL_PKS_H264: return video ? AV_CODEC_ID_H264 : AV_CODEC_ID_NONE;
+        case HUITZIL_PKS_HEVC: return video ? AV_CODEC_ID_HEVC : AV_CODEC_ID_NONE;
+        case HUITZIL_PKS_AAC: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_AAC;
+        case HUITZIL_PKS_AC3: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_AC3;
+        case HUITZIL_PKS_EAC3: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_EAC3;
         default: return AV_CODEC_ID_NONE;
         }
     }
@@ -190,10 +190,10 @@ private:
 
     // Video
 
-    static int FillVideo(const pks_track& track, VideoParams videoParams, AVStream* stream, Failure& failure)
+    static int FillVideo(const huitzil_pks_track& track, VideoParams videoParams, AVStream* stream, Failure& failure)
     {
-        if (track.packaging != PKS_LENGTH_1 && track.packaging != PKS_LENGTH_2 && track.packaging != PKS_LENGTH_4 &&
-            track.packaging != PKS_ANNEX_B)
+        if (track.packaging != HUITZIL_PKS_LENGTH_1 && track.packaging != HUITZIL_PKS_LENGTH_2 && track.packaging != HUITZIL_PKS_LENGTH_4 &&
+            track.packaging != HUITZIL_PKS_ANNEX_B)
         {
             return Fail(failure, TrackValue);
         }
@@ -215,61 +215,61 @@ private:
     }
 
     // The sample providers tell Annex B from avcC and hvcC by the first bytes, and take the length size from it.
-    static bool ExtradataMatches(const pks_track& track)
+    static bool ExtradataMatches(const huitzil_pks_track& track)
     {
         const uint8_t* data = track.extradata;
         uint64_t size = track.extradata_size;
-        if (track.packaging == PKS_ANNEX_B)
+        if (track.packaging == HUITZIL_PKS_ANNEX_B)
         {
             return size >= 8 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || (data[2] == 0 && data[3] == 1));
         }
-        bool hevc = track.codec == PKS_HEVC;
+        bool hevc = track.codec == HUITZIL_PKS_HEVC;
         if (size < (hevc ? 23u : 7u) || data[0] != 1) return false;
         return static_cast<uint32_t>(data[hevc ? 21 : 4] & 3) + 1 == track.packaging;
     }
 
     // What the track's valid bits state, in BaleContainerVideo's numbering; the rest is "not stated".
-    static BaleContainerVideo Container(const pks_track& track)
+    static BaleContainerVideo Container(const huitzil_pks_track& track)
     {
         const uint32_t valid = track.valid;
         BaleContainerVideo container{};
         container.struct_size = sizeof(BaleContainerVideo);
-        container.codec = track.codec == PKS_HEVC ? BALE_CODEC_HEVC : BALE_CODEC_H264;
-        if (valid & PKS_WIDTH) container.width = track.width;
-        if (valid & PKS_HEIGHT) container.height = track.height;
-        if (valid & PKS_SAR)
+        container.codec = track.codec == HUITZIL_PKS_HEVC ? BALE_CODEC_HEVC : BALE_CODEC_H264;
+        if (valid & HUITZIL_PKS_WIDTH) container.width = track.width;
+        if (valid & HUITZIL_PKS_HEIGHT) container.height = track.height;
+        if (valid & HUITZIL_PKS_SAR)
         {
             container.sar_num = track.sar_num;
             container.sar_den = track.sar_den;
         }
-        if (valid & PKS_FPS)
+        if (valid & HUITZIL_PKS_FPS)
         {
             container.frame_rate_num = track.fps_num;
             container.frame_rate_den = track.fps_den;
         }
 
         // Both are H.273 code points.
-        bool colour = (valid & PKS_COLOR) != 0;
+        bool colour = (valid & HUITZIL_PKS_COLOR) != 0;
         container.primaries = colour ? CodePoint(track.primaries) : BALE_CODECPAR_UNSET;
         container.transfer = colour ? CodePoint(track.transfer) : BALE_CODECPAR_UNSET;
         container.matrix = colour ? CodePoint(track.matrix) : BALE_CODECPAR_UNSET;
         // A flag here, 1 limited and 2 full there.
-        container.range = !(valid & PKS_FULL_RANGE) ? BALE_CODECPAR_UNSET : track.full_range ? 2 : 1;
+        container.range = !(valid & HUITZIL_PKS_FULL_RANGE) ? BALE_CODECPAR_UNSET : track.full_range ? 2 : 1;
         container.chroma_siting_h = BALE_CODECPAR_UNSET;
         container.chroma_siting_v = BALE_CODECPAR_UNSET;
         container.flag_interlaced = BALE_CODECPAR_UNSET;
         container.field_order = BALE_CODECPAR_UNSET;
-        if (valid & PKS_FIELD_ORDER) SetFieldOrder(track.field_order, container);
+        if (valid & HUITZIL_PKS_FIELD_ORDER) SetFieldOrder(track.field_order, container);
 
         // Same order (R, G, B, white) and units (0.00002, 0.0001 cd/m2).
-        if (valid & PKS_MASTERING)
+        if (valid & HUITZIL_PKS_MASTERING)
         {
             container.has_mastering = 1;
             std::copy(std::begin(track.mastering_xy), std::end(track.mastering_xy), container.mastering_primaries);
             container.mastering_max = track.max_luminance;
             container.mastering_min = track.min_luminance;
         }
-        if (valid & PKS_LIGHT)
+        if (valid & HUITZIL_PKS_LIGHT)
         {
             container.has_cll = 1;
             container.max_cll = static_cast<uint16_t>((std::min)(track.max_cll, 65535u));
@@ -294,18 +294,18 @@ private:
     {
         switch (order)
         {
-        case PKS_PROGRESSIVE:
+        case HUITZIL_PKS_PROGRESSIVE:
             container.flag_interlaced = 2;
             break;
-        case PKS_TOP_FIRST:
+        case HUITZIL_PKS_TOP_FIRST:
             container.flag_interlaced = 1;
             container.field_order = 1;
             break;
-        case PKS_BOTTOM_FIRST:
+        case HUITZIL_PKS_BOTTOM_FIRST:
             container.flag_interlaced = 1;
             container.field_order = 6;
             break;
-        case PKS_INTERLACED:
+        case HUITZIL_PKS_INTERLACED:
             container.flag_interlaced = 1;
             container.field_order = 2;
             break;
@@ -315,24 +315,24 @@ private:
     }
 
     // The track's clockwise degrees with av_display_rotation_get's sign (counterclockwise), -179 to 180.
-    static int Rotation(const pks_track& track)
+    static int Rotation(const huitzil_pks_track& track)
     {
-        if (!(track.valid & PKS_ROTATION)) return 0;
+        if (!(track.valid & HUITZIL_PKS_ROTATION)) return 0;
         int clockwise = static_cast<int>(track.rotation % 360);
         return clockwise >= 180 ? 360 - clockwise : -clockwise;
     }
 
     // Audio
 
-    static int FillAudio(const pks_track& track, AVCodecParameters* par, Failure& failure)
+    static int FillAudio(const huitzil_pks_track& track, AVCodecParameters* par, Failure& failure)
     {
-        bool adts = track.packaging == PKS_ADTS;
-        if (!adts && track.packaging != PKS_NONE) return Fail(failure, TrackValue);
-        if (adts && track.codec != PKS_AAC) return Fail(failure, TrackValue);
+        bool adts = track.packaging == HUITZIL_PKS_ADTS;
+        if (!adts && track.packaging != HUITZIL_PKS_NONE) return Fail(failure, TrackValue);
+        if (adts && track.codec != HUITZIL_PKS_AAC) return Fail(failure, TrackValue);
         // CreateAudioSampleProvider takes AAC without extradata for ADTS, and only that.
-        if (track.codec == PKS_AAC && adts != (par->extradata_size == 0)) return Fail(failure, Extradata);
+        if (track.codec == HUITZIL_PKS_AAC && adts != (par->extradata_size == 0)) return Fail(failure, Extradata);
 
-        constexpr uint32_t needed = PKS_SAMPLE_RATE | PKS_CHANNELS;
+        constexpr uint32_t needed = HUITZIL_PKS_SAMPLE_RATE | HUITZIL_PKS_CHANNELS;
         if ((track.valid & needed) != needed || track.sample_rate == 0 || track.sample_rate > INT_MAX ||
             track.channels == 0 || track.channels > MaxChannels)
         {
@@ -342,9 +342,9 @@ private:
         av_channel_layout_default(&par->ch_layout, static_cast<int>(track.channels));
         // What FFmpeg's decoders of these codecs output: the wrapper reads it before they have seen a packet.
         par->format = AV_SAMPLE_FMT_FLTP;
-        if (track.codec == PKS_AAC) par->frame_size = 1024;
-        if (track.codec == PKS_AC3) par->frame_size = 1536; // E-AC-3 frames vary: 256 to 1536
-        if (track.codec == PKS_AAC && !adts) par->profile = AacProfile(par);
+        if (track.codec == HUITZIL_PKS_AAC) par->frame_size = 1024;
+        if (track.codec == HUITZIL_PKS_AC3) par->frame_size = 1536; // E-AC-3 frames vary: 256 to 1536
+        if (track.codec == HUITZIL_PKS_AAC && !adts) par->profile = AacProfile(par);
         return 0;
     }
 

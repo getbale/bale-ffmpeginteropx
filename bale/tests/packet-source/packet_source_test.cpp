@@ -17,7 +17,7 @@ static int failures = 0;
 #define REQUIRE(condition) \
     do { if (!(condition)) { failures++; printf("%s:%d: %s\n", __FILE__, __LINE__, #condition); return; } } while (0)
 
-static const pks_api api = fake::Api();
+static const huitzil_pks_api api = fake::Api();
 
 static std::string log_;
 static void Log(void*, int, const char* format, va_list arguments)
@@ -71,11 +71,11 @@ static const uint8_t avcC[] = { 1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 
 static const uint8_t hvcC[23] = { 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0, 0xfc, 0xfd, 0xfa, 0xfa, 0, 0, 0, 3, 0 };
 static const uint8_t aacLc[] = { 0x11, 0x90 };
 
-static pks_track Video(uint32_t codec, uint32_t packaging, const uint8_t* extradata, size_t size)
+static huitzil_pks_track Video(uint32_t codec, uint32_t packaging, const uint8_t* extradata, size_t size)
 {
-    pks_track track{};
-    track.struct_size = sizeof(pks_track);
-    track.kind = PKS_VIDEO;
+    huitzil_pks_track track{};
+    track.struct_size = sizeof(huitzil_pks_track);
+    track.kind = HUITZIL_PKS_VIDEO;
     track.codec = codec;
     track.packaging = packaging;
     track.tb_num = 1;
@@ -86,14 +86,14 @@ static pks_track Video(uint32_t codec, uint32_t packaging, const uint8_t* extrad
     return track;
 }
 
-static pks_track H264() { return Video(PKS_H264, PKS_ANNEX_B, annexB, sizeof(annexB)); }
+static huitzil_pks_track H264() { return Video(HUITZIL_PKS_H264, HUITZIL_PKS_ANNEX_B, annexB, sizeof(annexB)); }
 
-static pks_track Audio(uint32_t codec, uint32_t packaging, const uint8_t* extradata = nullptr, size_t size = 0)
+static huitzil_pks_track Audio(uint32_t codec, uint32_t packaging, const uint8_t* extradata = nullptr, size_t size = 0)
 {
-    pks_track track = Video(codec, packaging, extradata, size);
-    track.kind = PKS_AUDIO;
+    huitzil_pks_track track = Video(codec, packaging, extradata, size);
+    track.kind = HUITZIL_PKS_AUDIO;
     track.start = 895500;
-    track.valid = PKS_SAMPLE_RATE | PKS_CHANNELS;
+    track.valid = HUITZIL_PKS_SAMPLE_RATE | HUITZIL_PKS_CHANNELS;
     track.sample_rate = 48000;
     track.channels = 2;
     return track;
@@ -102,12 +102,12 @@ static pks_track Audio(uint32_t codec, uint32_t packaging, const uint8_t* extrad
 // An opened source with its reader and context, closed and checked for leaks at the end of the scope.
 struct Opened
 {
-    pks_source source;
+    huitzil_pks_source source;
     std::shared_ptr<PacketSourceReader> reader;
     AVFormatContext* context = nullptr;
     int result = 0;
 
-    explicit Opened(std::vector<pks_track> tracks, int64_t landedUs = 10000000)
+    explicit Opened(std::vector<huitzil_pks_track> tracks, int64_t landedUs = 10000000)
     {
         source.tracks = std::move(tracks);
         source.info.landed_us = landedUs;
@@ -139,14 +139,14 @@ static void TestAnnexBContext()
 {
     ResetParser(BALE_PROFILE_H264_HIGH, 8);
     auto video = H264();
-    video.valid = PKS_WIDTH | PKS_HEIGHT | PKS_FPS | PKS_SAR | PKS_FIELD_ORDER | PKS_COLOR | PKS_FULL_RANGE | PKS_ROTATION;
+    video.valid = HUITZIL_PKS_WIDTH | HUITZIL_PKS_HEIGHT | HUITZIL_PKS_FPS | HUITZIL_PKS_SAR | HUITZIL_PKS_FIELD_ORDER | HUITZIL_PKS_COLOR | HUITZIL_PKS_FULL_RANGE | HUITZIL_PKS_ROTATION;
     video.width = 1280;
     video.height = 720;
     video.fps_num = 30000;
     video.fps_den = 1001;
     video.sar_num = 4;
     video.sar_den = 3;
-    video.field_order = PKS_PROGRESSIVE;
+    video.field_order = HUITZIL_PKS_PROGRESSIVE;
     video.rotation = 90;
     video.primaries = 1;
     video.transfer = 13;
@@ -159,7 +159,7 @@ static void TestAnnexBContext()
     parserParams.range = 1;
     parserParams.field_order = AV_FIELD_PROGRESSIVE;
     parserParams.chroma_location = AVCHROMA_LOC_LEFT;
-    Opened opened({ video, Audio(PKS_AAC, PKS_ADTS) });
+    Opened opened({ video, Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_ADTS) });
     REQUIRE(opened.context && opened.context->nb_streams == 2);
 
     // What the parser was told.
@@ -223,7 +223,7 @@ static void TestStartTimeRounding()
 static void TestLengthPrefixedContext()
 {
     ResetParser(BALE_PROFILE_H264_HIGH, 8);
-    Opened opened({ Video(PKS_H264, PKS_LENGTH_4, avcC, sizeof(avcC)), Audio(PKS_AAC, PKS_NONE, aacLc, sizeof(aacLc)) });
+    Opened opened({ Video(HUITZIL_PKS_H264, HUITZIL_PKS_LENGTH_4, avcC, sizeof(avcC)), Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_NONE, aacLc, sizeof(aacLc)) });
     REQUIRE(opened.context);
     CHECK(opened.Par(0)->extradata[0] == 1 && opened.Par(0)->extradata_size == sizeof(avcC));
     CHECK(seenContainer.primaries == BALE_CODECPAR_UNSET && seenContainer.range == BALE_CODECPAR_UNSET);
@@ -236,13 +236,13 @@ static void TestHdrContext()
 {
     ResetParser(BALE_PROFILE_HEVC_MAIN_10, 10);
     static const uint8_t dovi[] = { 1, 0, 0x10, 0x35, 0x18, 0, 0, 0 };
-    auto video = Video(PKS_HEVC, PKS_LENGTH_4, hvcC, sizeof(hvcC));
-    video.valid = PKS_COLOR | PKS_FULL_RANGE | PKS_MASTERING | PKS_LIGHT | PKS_FIELD_ORDER;
+    auto video = Video(HUITZIL_PKS_HEVC, HUITZIL_PKS_LENGTH_4, hvcC, sizeof(hvcC));
+    video.valid = HUITZIL_PKS_COLOR | HUITZIL_PKS_FULL_RANGE | HUITZIL_PKS_MASTERING | HUITZIL_PKS_LIGHT | HUITZIL_PKS_FIELD_ORDER;
     video.primaries = 9;
     video.transfer = 16;
     video.matrix = 9;
     video.full_range = 1;
-    video.field_order = PKS_BOTTOM_FIRST;
+    video.field_order = HUITZIL_PKS_BOTTOM_FIRST;
     const uint16_t primaries[8] = { 34000, 16000, 13250, 34500, 7500, 3000, 15635, 16450 };
     memcpy(video.mastering_xy, primaries, sizeof(primaries));
     video.max_luminance = 10000000;
@@ -291,7 +291,7 @@ static void TestHdrContext()
 static void TestAudioContexts()
 {
     {
-        auto track = Audio(PKS_AC3, PKS_NONE);
+        auto track = Audio(HUITZIL_PKS_AC3, HUITZIL_PKS_NONE);
         track.channels = 6;
         Opened opened({ track });
         REQUIRE(opened.context);
@@ -299,19 +299,19 @@ static void TestAudioContexts()
         CHECK(opened.Par(0)->ch_layout.nb_channels == 6 && opened.Par(0)->format == AV_SAMPLE_FMT_FLTP);
     }
     {
-        Opened opened({ Audio(PKS_EAC3, PKS_NONE) });
+        Opened opened({ Audio(HUITZIL_PKS_EAC3, HUITZIL_PKS_NONE) });
         REQUIRE(opened.context);
         CHECK(opened.Par(0)->codec_id == AV_CODEC_ID_EAC3 && opened.Par(0)->frame_size == 0);
     }
     {
         static const uint8_t heAac[] = { 0x2b, 0x11, 0x88, 0 };
-        Opened opened({ Audio(PKS_AAC, PKS_NONE, heAac, sizeof(heAac)) });
+        Opened opened({ Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_NONE, heAac, sizeof(heAac)) });
         REQUIRE(opened.context);
         CHECK(opened.Par(0)->profile == AV_PROFILE_AAC_HE);
     }
     {
         static const uint8_t usac[] = { 0xf9, 0x40 }; // escape: 32 + 10 = 42
-        Opened opened({ Audio(PKS_AAC, PKS_NONE, usac, sizeof(usac)) });
+        Opened opened({ Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_NONE, usac, sizeof(usac)) });
         REQUIRE(opened.context);
         CHECK(opened.Par(0)->profile == 41);
     }
@@ -320,7 +320,7 @@ static void TestAudioContexts()
 // Failing opens
 
 // Opens, expects the step and AVERROR, and that nothing is left behind.
-static void ExpectFailure(int line, pks_source& source, int step, int error, const pks_api* table = &api,
+static void ExpectFailure(int line, huitzil_pks_source& source, int step, int error, const huitzil_pks_api* table = &api,
     PacketSourceContext::VideoParams parser = FakeVideoParams)
 {
     log_.clear();
@@ -338,47 +338,47 @@ static void ExpectFailure(int line, pks_source& source, int step, int error, con
 static void TestRefusedTracks()
 {
     ResetParser(BALE_PROFILE_H264_HIGH, 8);
-    auto refuse = [](int line, std::vector<pks_track> tracks, int step)
+    auto refuse = [](int line, std::vector<huitzil_pks_track> tracks, int step)
     {
-        pks_source source;
+        huitzil_pks_source source;
         source.tracks = std::move(tracks);
         ExpectFailure(line, source, step, AVERROR_INVALIDDATA);
     };
-    auto changed = [](pks_track track, const std::function<void(pks_track&)>& change)
+    auto changed = [](huitzil_pks_track track, const std::function<void(huitzil_pks_track&)>& change)
     {
         change(track);
         return track;
     };
-    auto aac = Audio(PKS_AAC, PKS_ADTS);
+    auto aac = Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_ADTS);
     refuse(__LINE__, {}, PacketSourceContext::TrackList);
     refuse(__LINE__, { H264(), H264() }, PacketSourceContext::TrackList);
     refuse(__LINE__, { aac, aac }, PacketSourceContext::TrackList);
     refuse(__LINE__, { H264(), aac, aac }, PacketSourceContext::TrackList);
 
-    refuse(__LINE__, { changed(H264(), [](pks_track& t) { t.kind = 3; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(H264(), [](pks_track& t) { t.codec = 3; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(H264(), [](pks_track& t) { t.codec = PKS_AAC; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.codec = PKS_H264; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(H264(), [](pks_track& t) { t.tb_num = 0; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(H264(), [](pks_track& t) { t.tb_den = 0; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.tb_den = 0x80000000u; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(H264(), [](pks_track& t) { t.packaging = PKS_NONE; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.packaging = PKS_LENGTH_4; }) }, PacketSourceContext::TrackValue);
-    refuse(__LINE__, { Audio(PKS_AC3, PKS_ADTS) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.kind = 3; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.codec = 3; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.codec = HUITZIL_PKS_AAC; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.codec = HUITZIL_PKS_H264; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.tb_num = 0; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.tb_den = 0; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.tb_den = 0x80000000u; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.packaging = HUITZIL_PKS_NONE; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.packaging = HUITZIL_PKS_LENGTH_4; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { Audio(HUITZIL_PKS_AC3, HUITZIL_PKS_ADTS) }, PacketSourceContext::TrackValue);
 
-    refuse(__LINE__, { Video(PKS_H264, PKS_ANNEX_B, nullptr, 0) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Video(PKS_H264, PKS_ANNEX_B, nullptr, 12) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Video(PKS_H264, PKS_ANNEX_B, avcC, sizeof(avcC)) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Video(PKS_H264, PKS_LENGTH_4, annexB, sizeof(annexB)) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Video(PKS_H264, PKS_LENGTH_2, avcC, sizeof(avcC)) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Video(PKS_HEVC, PKS_LENGTH_4, hvcC, sizeof(hvcC) - 1) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Audio(PKS_AAC, PKS_NONE) }, PacketSourceContext::Extradata);
-    refuse(__LINE__, { Audio(PKS_AAC, PKS_ADTS, aacLc, sizeof(aacLc)) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_H264, HUITZIL_PKS_ANNEX_B, nullptr, 0) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_H264, HUITZIL_PKS_ANNEX_B, nullptr, 12) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_H264, HUITZIL_PKS_ANNEX_B, avcC, sizeof(avcC)) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_H264, HUITZIL_PKS_LENGTH_4, annexB, sizeof(annexB)) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_H264, HUITZIL_PKS_LENGTH_2, avcC, sizeof(avcC)) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_HEVC, HUITZIL_PKS_LENGTH_4, hvcC, sizeof(hvcC) - 1) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_NONE) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_ADTS, aacLc, sizeof(aacLc)) }, PacketSourceContext::Extradata);
 
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.valid = PKS_CHANNELS; }) }, PacketSourceContext::AudioValues);
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.valid = PKS_SAMPLE_RATE; }) }, PacketSourceContext::AudioValues);
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.sample_rate = 0; }) }, PacketSourceContext::AudioValues);
-    refuse(__LINE__, { changed(aac, [](pks_track& t) { t.channels = 0; }) }, PacketSourceContext::AudioValues);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.valid = HUITZIL_PKS_CHANNELS; }) }, PacketSourceContext::AudioValues);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.valid = HUITZIL_PKS_SAMPLE_RATE; }) }, PacketSourceContext::AudioValues);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.sample_rate = 0; }) }, PacketSourceContext::AudioValues);
+    refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.channels = 0; }) }, PacketSourceContext::AudioValues);
 
     // The parser: no profile, size or pixel format, a refusal, or no parser.
     for (uint32_t missing : { BALE_VP_PROFILE, BALE_VP_SIZE, BALE_VP_BIT_DEPTH, BALE_VP_CHROMA_FORMAT })
@@ -391,7 +391,7 @@ static void TestRefusedTracks()
     parserResult = BALE_CODECPAR_E_ARG;
     refuse(__LINE__, { H264() }, PacketSourceContext::VideoValues);
     ResetParser(BALE_PROFILE_H264_HIGH, 8);
-    pks_source source;
+    huitzil_pks_source source;
     source.tracks = { aac, H264() };
     ExpectFailure(__LINE__, source, PacketSourceContext::VideoValues, AVERROR_INVALIDDATA, &api, nullptr);
 }
@@ -399,11 +399,11 @@ static void TestRefusedTracks()
 static void TestFailingOpenSteps()
 {
     ResetParser(BALE_PROFILE_H264_HIGH, 8);
-    pks_source source;
+    huitzil_pks_source source;
     source.tracks = { H264() };
 
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), nullptr);
-    pks_api table = api;
+    huitzil_pks_api table = api;
     table.struct_size--;
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);
     table = api;
@@ -413,15 +413,15 @@ static void TestFailingOpenSteps()
     table.free_packet = nullptr;
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);
 
-    source.openResult = PKS_E_NETWORK;
+    source.openResult = HUITZIL_PKS_E_NETWORK;
     ExpectFailure(__LINE__, source, PacketSourceContext::WaitOpen, AVERROR(EIO));
-    source.openResult = PKS_E_CANCELLED;
+    source.openResult = HUITZIL_PKS_E_CANCELLED;
     ExpectFailure(__LINE__, source, PacketSourceContext::WaitOpen, AVERROR_EXIT);
-    source.openResult = PKS_OK;
+    source.openResult = HUITZIL_PKS_OK;
 
-    source.trackResult = PKS_E_INTERNAL;
+    source.trackResult = HUITZIL_PKS_E_INTERNAL;
     ExpectFailure(__LINE__, source, PacketSourceContext::TrackCall, AVERROR(EIO));
-    source.trackResult = PKS_OK;
+    source.trackResult = HUITZIL_PKS_OK;
 
     source.info.landed_us = INT64_MIN;
     ExpectFailure(__LINE__, source, PacketSourceContext::TrackValue, AVERROR_INVALIDDATA);
@@ -440,7 +440,7 @@ static void TestPackets()
     AVPacket* packet = av_packet_alloc();
     AVPacket* late = av_packet_alloc();
     {
-        Opened opened({ H264(), Audio(PKS_AAC, PKS_ADTS) });
+        Opened opened({ H264(), Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_ADTS) });
         auto& source = opened.source;
         REQUIRE(opened.context);
 
@@ -460,10 +460,10 @@ static void TestPackets()
         // Unknown times, a corrupt packet, new extradata (the source's copy goes at its next call).
         step = source.Packet(0, 3, 0);
         step.packet.pts = step.packet.dts = step.packet.duration = INT64_MIN;
-        step.packet.flags = PKS_CORRUPT | 0x100;
+        step.packet.flags = HUITZIL_PKS_CORRUPT | 0x100;
         step.newExtradata = { 0, 0, 0, 1, 0x67, 9 };
         source.Push(std::move(step));
-        source.PushResult(PKS_E_DATA);
+        source.PushResult(HUITZIL_PKS_E_DATA);
         CHECK(opened.Read(packet) == 0);
         CHECK(packet->pts == AV_NOPTS_VALUE && packet->dts == AV_NOPTS_VALUE && packet->duration == 0);
         CHECK(packet->flags == AV_PKT_FLAG_CORRUPT);
@@ -476,7 +476,7 @@ static void TestPackets()
 
         // Empty.
         step = FakeStep{};
-        step.packet.struct_size = sizeof(pks_packet);
+        step.packet.struct_size = sizeof(huitzil_pks_packet);
         step.packet.pts = 7;
         source.Push(std::move(step));
         CHECK(opened.Read(packet) == 0);
@@ -503,7 +503,7 @@ static void TestRefusedPackets()
         auto& source = opened.source;
         REQUIRE(opened.context);
         // The token is freed at once, the packet stays blank, and the next read works.
-        auto refuse = [&](int line, int error, const std::function<void(pks_packet&)>& change, size_t maxAlloc = INT_MAX)
+        auto refuse = [&](int line, int error, const std::function<void(huitzil_pks_packet&)>& change, size_t maxAlloc = INT_MAX)
         {
             auto step = source.Packet(0, 100, 1);
             change(step.packet);
@@ -516,16 +516,16 @@ static void TestRefusedPackets()
             printf("%s:%d: result=%d live=%zu wrong=%d\n", __FILE__, line, result, fakeTokens.Live(), fakeTokens.wrongFrees);
         };
         static const uint8_t bytes[4] = {};
-        refuse(__LINE__, AVERROR_INVALIDDATA, [](pks_packet& p) { p.track = 1; });
-        refuse(__LINE__, AVERROR_INVALIDDATA, [](pks_packet& p) { p.size = static_cast<uint64_t>(INT_MAX) - 63; });
-        refuse(__LINE__, AVERROR_INVALIDDATA, [](pks_packet& p) { p.size = UINT64_MAX; });
-        refuse(__LINE__, AVERROR_INVALIDDATA, [](pks_packet& p) { p.data = nullptr; });
-        refuse(__LINE__, AVERROR_INVALIDDATA, [](pks_packet& p) { p.new_extradata_size = 4; });
-        refuse(__LINE__, AVERROR_INVALIDDATA, [](pks_packet& p) { p.new_extradata = bytes; p.new_extradata_size = UINT64_MAX; });
+        refuse(__LINE__, AVERROR_INVALIDDATA, [](huitzil_pks_packet& p) { p.track = 1; });
+        refuse(__LINE__, AVERROR_INVALIDDATA, [](huitzil_pks_packet& p) { p.size = static_cast<uint64_t>(INT_MAX) - 63; });
+        refuse(__LINE__, AVERROR_INVALIDDATA, [](huitzil_pks_packet& p) { p.size = UINT64_MAX; });
+        refuse(__LINE__, AVERROR_INVALIDDATA, [](huitzil_pks_packet& p) { p.data = nullptr; });
+        refuse(__LINE__, AVERROR_INVALIDDATA, [](huitzil_pks_packet& p) { p.new_extradata_size = 4; });
+        refuse(__LINE__, AVERROR_INVALIDDATA, [](huitzil_pks_packet& p) { p.new_extradata = bytes; p.new_extradata_size = UINT64_MAX; });
         // The owner record, then av_buffer_create (its AVBuffer is larger), then the side data.
-        refuse(__LINE__, AVERROR(ENOMEM), [](pks_packet&) {}, 1);
-        refuse(__LINE__, AVERROR(ENOMEM), [](pks_packet&) {}, 16);
-        refuse(__LINE__, AVERROR(ENOMEM), [](pks_packet& p) { p.new_extradata = p.data; p.new_extradata_size = 100; }, 128);
+        refuse(__LINE__, AVERROR(ENOMEM), [](huitzil_pks_packet&) {}, 1);
+        refuse(__LINE__, AVERROR(ENOMEM), [](huitzil_pks_packet&) {}, 16);
+        refuse(__LINE__, AVERROR(ENOMEM), [](huitzil_pks_packet& p) { p.new_extradata = p.data; p.new_extradata_size = 100; }, 128);
         // An empty packet with a token against the contract: the token still goes back.
         auto step = source.Packet(0, 8, 1);
         step.packet.size = 0;
@@ -547,12 +547,12 @@ static void TestReadResults()
     Opened opened({ H264() });
     REQUIRE(opened.context);
     struct { int32_t result; int error; bool ends; } cases[] = {
-        { PKS_END, AVERROR_EOF, false }, { PKS_END_EMPTY, AVERROR_EOF, false }, // FFmpegReader ends at EOF itself
-        { PKS_E_DATA, AVERROR_INVALIDDATA, false }, { PKS_E_INTERRUPTED, PacketReader::Interrupted, false },
-        { PKS_E_CANCELLED, AVERROR_EXIT, true }, { PKS_E_NOMEM, AVERROR(ENOMEM), true },
-        { PKS_E_ARG, AVERROR(EIO), true }, { PKS_E_UNSUPPORTED, AVERROR(EIO), true }, { PKS_E_NETWORK, AVERROR(EIO), true },
-        { PKS_E_LIST_STALLED, AVERROR(EIO), true }, { PKS_E_NOT_LISTED, AVERROR(EIO), true },
-        { PKS_E_INTERNAL, AVERROR(EIO), true }, { 77, AVERROR(EIO), true }, { -77, AVERROR(EIO), true },
+        { HUITZIL_PKS_END, AVERROR_EOF, false }, { HUITZIL_PKS_END_EMPTY, AVERROR_EOF, false }, // FFmpegReader ends at EOF itself
+        { HUITZIL_PKS_E_DATA, AVERROR_INVALIDDATA, false }, { HUITZIL_PKS_E_INTERRUPTED, PacketReader::Interrupted, false },
+        { HUITZIL_PKS_E_CANCELLED, AVERROR_EXIT, true }, { HUITZIL_PKS_E_NOMEM, AVERROR(ENOMEM), true },
+        { HUITZIL_PKS_E_ARG, AVERROR(EIO), true }, { HUITZIL_PKS_E_UNSUPPORTED, AVERROR(EIO), true }, { HUITZIL_PKS_E_NETWORK, AVERROR(EIO), true },
+        { HUITZIL_PKS_E_LIST_STALLED, AVERROR(EIO), true }, { HUITZIL_PKS_E_NOT_LISTED, AVERROR(EIO), true },
+        { HUITZIL_PKS_E_INTERNAL, AVERROR(EIO), true }, { 77, AVERROR(EIO), true }, { -77, AVERROR(EIO), true },
     };
     for (auto& c : cases)
     {
@@ -638,9 +638,9 @@ static void TestSeek()
     CHECK(seek(1700000, 1800000, INT64_MAX) == 0 && source.seekTarget == 20000000); // min doesn't change it
     CHECK(seek(INT64_MIN, -9000, INT64_MAX) == 0 && source.seekTarget == -100000);
 
-    source.seekResult = PKS_E_NOT_LISTED;
+    source.seekResult = HUITZIL_PKS_E_NOT_LISTED;
     CHECK(seek(INT64_MIN, 90, 90) < 0);
-    source.seekResult = PKS_E_NETWORK;
+    source.seekResult = HUITZIL_PKS_E_NETWORK;
     CHECK(seek(INT64_MIN, 90, 90) < 0);
     int calls = source.seekCalls;
     CHECK(opened.reader->Seek(opened.context, 1, 0, 0, 0, 0) < 0 && opened.reader->Seek(opened.context, -1, 0, 0, 0, 0) < 0);

@@ -61,7 +61,7 @@ Modifications by the Bale project, starting from upstream commit
              Source/PacketReader.h
              Source/PacketSourceContext.h
              Source/PacketSourceReader.h
-             Source/packet_source.h (interface header of a packet source the app supplies)
+             Source/huitzil_packet_source.h (copied unchanged from HuitzilAV; licence below)
              Source/rav1g.h (copied unchanged from rav1g; licence below)
              Source/av1_perf.h (copied unchanged from rav1g; licence below)
              Source/VideoFrameProcessor.h
@@ -114,3 +114,8 @@ Patent License 1.0 as Source/rav1g.h above (copyright 2016 Alliance for Open Med
 2020 Google LLC).
 
 rav1g.dll itself is not part of this package; the app that ships it carries its notices.
+
+Source/huitzil_packet_source.h is the packet source interface of HuitzilAV, copied
+unchanged. It is licensed under the Mozilla Public License 2.0, as its SPDX line states
+(https://mozilla.org/MPL/2.0/); this file is its Source Code Form. The packet source
+itself is not part of this package.

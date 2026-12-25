@@ -490,8 +490,8 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale (with bale_demux=2): set while avFormatCtx is the one BaleDemuxContext.h built, without a demuxer:
         // it must not reach avformat_find_stream_info or avformat_close_input.
         std::shared_ptr<BaleDemuxReader> baleDemuxReader;
-        // Bale (bale_packet_source_api, bale_packet_source): addresses of a pks_api and a pks_source the app keeps
-        // valid until the create call returns (packet_source.h); both or neither (0). It is read instead of the
+        // Bale (bale_packet_source_api, bale_packet_source): addresses of a huitzil_pks_api and a huitzil_pks_source the app keeps
+        // valid until the create call returns (huitzil_packet_source.h); both or neither (0). It is read instead of the
         // app's stream and of bale_demux. Never log them.
         uintptr_t packetSourceApi = 0;
         uintptr_t packetSource = 0;

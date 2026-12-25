@@ -8,7 +8,7 @@
 #include <set>
 #include <vector>
 
-#include "packet_source.h"
+#include "huitzil_packet_source.h"
 
 // A scripted packet source: hands out its tracks and then the queued steps, and counts every reference and token.
 
@@ -71,18 +71,18 @@ inline FakeTokens fakeTokens;
 
 struct FakeStep
 {
-    int32_t result = PKS_OK;
-    pks_packet packet{};
+    int32_t result = HUITZIL_PKS_OK;
+    huitzil_pks_packet packet{};
     std::vector<uint8_t> newExtradata;
 };
 
-struct pks_source
+struct huitzil_pks_source
 {
     std::atomic<int> references{ 1 }; // the app's
-    pks_info info{};
-    int32_t openResult = PKS_OK;
-    int32_t trackResult = PKS_OK;
-    std::vector<pks_track> tracks;
+    huitzil_pks_info info{};
+    int32_t openResult = HUITZIL_PKS_OK;
+    int32_t trackResult = HUITZIL_PKS_OK;
+    std::vector<huitzil_pks_track> tracks;
 
     std::mutex mutex;
     std::condition_variable changed;
@@ -92,7 +92,7 @@ struct pks_source
     bool cancelled = false;
     int waiting = 0;
 
-    int32_t seekResult = PKS_OK;
+    int32_t seekResult = HUITZIL_PKS_OK;
     int64_t seekTarget = 0;
     uint64_t seekTolerance = 1;
     int seekCalls = 0;
@@ -116,7 +116,7 @@ struct pks_source
     {
         FakeStep step;
         auto token = fakeTokens.Make(size);
-        step.packet = { sizeof(pks_packet), track, PKS_KEY, pts, pts - 1, 10, token->data, size, token, nullptr, 0, {} };
+        step.packet = { sizeof(huitzil_pks_packet), track, HUITZIL_PKS_KEY, pts, pts - 1, 10, token->data, size, token, nullptr, 0, {} };
         return step;
     }
 
@@ -129,35 +129,35 @@ struct pks_source
 
 namespace fake
 {
-    inline int32_t WaitOpen(pks_source* source, pks_info* info)
+    inline int32_t WaitOpen(huitzil_pks_source* source, huitzil_pks_info* info)
     {
-        if (source->openResult != PKS_OK) return source->openResult;
+        if (source->openResult != HUITZIL_PKS_OK) return source->openResult;
         source->info.track_count = source->info.track_count ? source->info.track_count : static_cast<uint32_t>(source->tracks.size());
         *info = source->info;
-        return PKS_OK;
+        return HUITZIL_PKS_OK;
     }
 
-    inline int32_t Track(pks_source* source, uint32_t index, pks_track* track)
+    inline int32_t Track(huitzil_pks_source* source, uint32_t index, huitzil_pks_track* track)
     {
-        if (source->trackResult != PKS_OK) return source->trackResult;
-        if (index >= source->tracks.size() || track->struct_size != sizeof(pks_track)) return PKS_E_ARG;
+        if (source->trackResult != HUITZIL_PKS_OK) return source->trackResult;
+        if (index >= source->tracks.size() || track->struct_size != sizeof(huitzil_pks_track)) return HUITZIL_PKS_E_ARG;
         *track = source->tracks[index];
-        return PKS_OK;
+        return HUITZIL_PKS_OK;
     }
 
-    inline int32_t Read(pks_source* source, pks_packet* packet)
+    inline int32_t Read(huitzil_pks_source* source, huitzil_pks_packet* packet)
     {
         std::unique_lock lock(source->mutex);
-        if (packet->struct_size != sizeof(pks_packet)) return PKS_E_ARG;
+        if (packet->struct_size != sizeof(huitzil_pks_packet)) return HUITZIL_PKS_E_ARG;
         source->waiting++;
         source->changed.notify_all();
         source->changed.wait(lock, [source] { return source->cancelled || source->interrupted || !source->steps.empty(); });
         source->waiting--;
-        if (source->cancelled) return PKS_E_CANCELLED;
-        if (source->interrupted) return PKS_E_INTERRUPTED;
+        if (source->cancelled) return HUITZIL_PKS_E_CANCELLED;
+        if (source->interrupted) return HUITZIL_PKS_E_INTERRUPTED;
         FakeStep step = std::move(source->steps.front());
         source->steps.pop_front();
-        if (step.result != PKS_OK) return step.result;
+        if (step.result != HUITZIL_PKS_OK) return step.result;
         source->borrowed = step.newExtradata;
         *packet = step.packet;
         if (!source->borrowed.empty())
@@ -165,42 +165,42 @@ namespace fake
             packet->new_extradata = source->borrowed.data();
             packet->new_extradata_size = source->borrowed.size();
         }
-        return PKS_OK;
+        return HUITZIL_PKS_OK;
     }
 
-    inline int32_t Seek(pks_source* source, int64_t target, uint64_t tolerance, int64_t* landed)
+    inline int32_t Seek(huitzil_pks_source* source, int64_t target, uint64_t tolerance, int64_t* landed)
     {
         std::lock_guard lock(source->mutex);
         source->seekCalls++;
         source->seekTarget = target;
         source->seekTolerance = tolerance;
-        if (source->cancelled) return PKS_E_CANCELLED;
-        if (source->seekResult == PKS_OK) *landed = target;
+        if (source->cancelled) return HUITZIL_PKS_E_CANCELLED;
+        if (source->seekResult == HUITZIL_PKS_OK) *landed = target;
         return source->seekResult;
     }
 
-    inline void InterruptRead(pks_source* source, int32_t on)
+    inline void InterruptRead(huitzil_pks_source* source, int32_t on)
     {
         std::lock_guard lock(source->mutex);
         source->interrupted = on != 0;
         source->changed.notify_all();
     }
 
-    inline void Cancel(pks_source* source)
+    inline void Cancel(huitzil_pks_source* source)
     {
         std::lock_guard lock(source->mutex);
         source->cancelled = true;
         source->changed.notify_all();
     }
 
-    inline void Retain(pks_source* source) { source->references++; }
-    inline void Release(pks_source* source) { source->references--; }
+    inline void Retain(huitzil_pks_source* source) { source->references++; }
+    inline void Release(huitzil_pks_source* source) { source->references--; }
     inline void FreePacket(void* token) { fakeTokens.Free(token); }
 
-    inline pks_api Api()
+    inline huitzil_pks_api Api()
     {
-        pks_api api{};
-        api.struct_size = sizeof(pks_api);
+        huitzil_pks_api api{};
+        api.struct_size = sizeof(huitzil_pks_api);
         api.version = 1;
         api.wait_open = WaitOpen;
         api.track = Track;

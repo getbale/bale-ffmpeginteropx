@@ -639,8 +639,8 @@ namespace winrt::FFmpegInteropX::implementation
         avformat_free_context(avFormatCtx);
         avFormatCtx = nullptr;
         av_dict_free(&avDict); // libavformat's options
-        int result = PacketSourceReader::Open(reinterpret_cast<const pks_api*>(packetSourceApi),
-            reinterpret_cast<pks_source*>(packetSource), BaleCodecParExports::Get().video, packetSourceReader, &avFormatCtx);
+        int result = PacketSourceReader::Open(reinterpret_cast<const huitzil_pks_api*>(packetSourceApi),
+            reinterpret_cast<huitzil_pks_source*>(packetSource), BaleCodecParExports::Get().video, packetSourceReader, &avFormatCtx);
         if (result >= 0) return S_OK;
         if (result == AVERROR(EINVAL)) return E_INVALIDARG;
         if (result == AVERROR(ENOMEM)) return E_OUTOFMEMORY;
