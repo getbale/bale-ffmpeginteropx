@@ -115,7 +115,8 @@ Patent License 1.0 as Source/rav1g.h above (copyright 2016 Alliance for Open Med
 
 rav1g.dll itself is not part of this package; the app that ships it carries its notices.
 
-Source/huitzil_packet_source.h is the packet source interface of HuitzilAV, copied
+Source/huitzil_packet_source.h is the packet source interface of HuitzilAV
+(https://github.com/huitzilav/huitzilav, crates/huitzil-packet-source/include), copied
 unchanged. It is licensed under the Mozilla Public License 2.0, as its SPDX line states
 (https://mozilla.org/MPL/2.0/); this file is its Source Code Form. The packet source
 itself is not part of this package.
