@@ -76,6 +76,13 @@ static huitzil_pks_track Sound(uint32_t codec, uint32_t rate = 48000, uint32_t c
     return track;
 }
 
+static huitzil_pks_track Claims24(huitzil_pks_track track)
+{
+    track.valid |= HUITZIL_PKS_BITS;
+    track.bits_per_sample = 24;
+    return track;
+}
+
 static huitzil_pks_track NotRead(huitzil_pks_track track)
 {
     track.flags |= HUITZIL_PKS_NOT_READ;
@@ -137,7 +144,7 @@ static void TestFileTracks()
     dts.start = 2000; // ms, before the picture
     auto video = H264();
     video.start = 2042;
-    std::vector<huitzil_pks_track> tracks = { video, Sound(HUITZIL_PKS_AC3, 48000, 6), dts, Sound(HUITZIL_PKS_EAC3),
+    std::vector<huitzil_pks_track> tracks = { video, Sound(HUITZIL_PKS_AC3, 48000, 6), dts, Claims24(Sound(HUITZIL_PKS_EAC3)),
         Sound(HUITZIL_PKS_MP3, 44100), Sound(HUITZIL_PKS_MP2, 44100), NotRead(Track(HUITZIL_PKS_SUBTITLE, HUITZIL_PKS_SRT)), pgs,
         NotRead(Track(HUITZIL_PKS_SUBTITLE, 0)), font, NotRead(Track(HUITZIL_PKS_VIDEO, 0)) };
     OpenedFile opened(tracks);
@@ -161,6 +168,7 @@ static void TestFileTracks()
     CHECK(context->streams[2]->start_time == 2000 && context->streams[2]->time_base.den == 48000);
     CHECK(opened.Par(2)->format == AV_SAMPLE_FMT_FLTP && opened.Par(2)->ch_layout.nb_channels == 6);
     CHECK(opened.Par(5)->sample_rate == 44100);
+    CHECK(opened.Par(3)->bits_per_coded_sample == 0); // E-AC-3 that claims 24 bits
     CHECK(opened.Par(7)->width == 1920 && opened.Par(7)->height == 1080);
     CHECK(context->streams[9]->time_base.num == 1 && context->streams[9]->time_base.den == 1000);
 

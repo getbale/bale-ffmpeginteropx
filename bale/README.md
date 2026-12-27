@@ -1770,8 +1770,11 @@ numbers, the audio ordinals (`bale_audio_ordinal`) and the subtitle list are the
   (bale_gpu.dll) derives profile, size and pixel format from them. AAC needs a config, or ADTS packets and no
   extradata. FLAC, ALAC, Opus and Vorbis need theirs (STREAMINFO, the alac box, OpusHead, the Vorbis headers). PCM
   needs its sample size (8, 16, 24, 32; 32 or 64 for float).
-- Channels: the count only; FFmpeg's default layout for it until a decoder states its own. DTS has no profile here:
-  a stated sample size means lossless DTS-HD MA (S16P or S32P, as FFmpeg's decoder outputs it), none means float.
+- Channels: the count only; FFmpeg's default layout for it until a decoder states its own.
+- Sample size: used for PCM, FLAC, ALAC, TrueHD and DTS only; for lossy sound it is a claim of the file and ignored.
+  DTS has no profile here: the source states a size only when the file says lossless (MKV `A_DTS/LOSSLESS`), and
+  then the fork declares S16P or S32P as FFmpeg's DTS-HD MA decoder outputs; otherwise float. Most DTS-HD MA files
+  in MKV say only `A_DTS` and so play as float, which holds their 24 bits exactly.
 - A packet's `trim_start` and `trim_end` become `AV_PKT_DATA_SKIP_SAMPLES`, as libavformat states encoder delay,
   Opus pre-skip and edit lists; libavcodec and the wrapper's own decoders drop those samples.
 

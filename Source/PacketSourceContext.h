@@ -425,7 +425,9 @@ private:
         }
         par->sample_rate = static_cast<int>(track.sample_rate);
         av_channel_layout_default(&par->ch_layout, static_cast<int>(track.channels));
-        uint32_t bits = (track.valid & HUITZIL_PKS_BITS) ? track.bits_per_sample : 0;
+        // Only lossless sound has a sample size that the decoder's output follows; for the others it is a claim of
+        // the file, and stays out.
+        uint32_t bits = (track.valid & HUITZIL_PKS_BITS) && IsLossless(track.codec) ? track.bits_per_sample : 0;
         if (bits > 64) return Fail(failure, AudioValues);
         // FLAC and ALAC state it in their configuration, which AudioRawSampleBits reads.
         par->bits_per_coded_sample = bits > 0 ? static_cast<int>(bits) : av_get_bits_per_sample(par->codec_id);
@@ -445,6 +447,13 @@ private:
         if (track.codec == HUITZIL_PKS_AAC) par->frame_size = 1024;
         if (track.codec == HUITZIL_PKS_AC3) par->frame_size = 1536; // E-AC-3 frames vary: 256 to 1536
         return 0;
+    }
+
+    // The source states a sample size for these alone; for DTS only when the file says lossless (DTS-HD MA).
+    static bool IsLossless(uint32_t codec)
+    {
+        return codec == HUITZIL_PKS_PCM || codec == HUITZIL_PKS_FLAC || codec == HUITZIL_PKS_ALAC || codec == HUITZIL_PKS_TRUEHD ||
+            codec == HUITZIL_PKS_DTS;
     }
 
     // The configuration FFmpeg's decoder needs before the first packet: STREAMINFO, the alac box with its 12-byte
