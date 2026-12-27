@@ -343,8 +343,9 @@ private:
         par->trailing_padding = static_cast<int>(track.trailing_padding);
         par->seek_preroll = static_cast<int>(track.seek_preroll);
 
-        par->bits_per_raw_sample = (valid & BALE_AP_BITS_PER_RAW_SAMPLE) ? static_cast<int>(params.bits_per_raw_sample) : RawSampleBits(par);
-        par->format = SampleFormat(par);
+        par->bits_per_raw_sample = (valid & BALE_AP_BITS_PER_RAW_SAMPLE) ? static_cast<int>(params.bits_per_raw_sample)
+            : BaleStreamParams::AudioRawSampleBits(par);
+        par->format = BaleStreamParams::AudioSampleFormat(par);
         reason = AudioValues;
         return par->sample_rate > 0 && par->ch_layout.nb_channels > 0 ? 0 : AVERROR_INVALIDDATA;
     }
@@ -368,83 +369,6 @@ private:
         else
         {
             av_channel_layout_default(&par->ch_layout, channels);
-        }
-    }
-
-    // bits_per_raw_sample as FFmpeg's decoder sets it, from the codec configuration where that states it; 0 = unknown
-    // or not set by that decoder.
-    static int RawSampleBits(const AVCodecParameters* par)
-    {
-        switch (par->codec_id)
-        {
-        case AV_CODEC_ID_FLAC: // STREAMINFO: 20 bits sample rate, 3 bits channels - 1, 5 bits depth - 1, from byte 10
-            if (par->extradata_size >= 34) return (((par->extradata[12] & 1) << 4) | (par->extradata[13] >> 4)) + 1;
-            return par->bits_per_coded_sample;
-        case AV_CODEC_ID_ALAC: // 12-byte atom header, then the magic cookie with its bit depth at byte 5
-            return par->extradata_size >= 36 ? par->extradata[17] : par->bits_per_coded_sample;
-        case AV_CODEC_ID_TRUEHD:
-            return par->bits_per_coded_sample;
-        case AV_CODEC_ID_DTS:
-            return IsLosslessDts(par->profile) ? (par->bits_per_coded_sample == 16 ? 16 : 24) : 0;
-        case AV_CODEC_ID_PCM_S24LE:
-        case AV_CODEC_ID_PCM_S24BE:
-            return 24;
-        case AV_CODEC_ID_PCM_S32LE:
-        case AV_CODEC_ID_PCM_S32BE:
-            return 32;
-        default:
-            return 0;
-        }
-    }
-
-    static bool IsLosslessDts(int profile)
-    {
-        return profile == AV_PROFILE_DTS_HD_MA || profile == AV_PROFILE_DTS_HD_MA_X || profile == AV_PROFILE_DTS_HD_MA_X_IMAX;
-    }
-
-    // The sample format FFmpeg's decoder settles on (with no request_sample_fmt): the wrapper reads it before the
-    // decoder has seen a packet. NONE for codecs not listed (the decoder's own init sets it, if it can).
-    static AVSampleFormat SampleFormat(const AVCodecParameters* par)
-    {
-        int bits = par->bits_per_raw_sample;
-        switch (par->codec_id)
-        {
-        case AV_CODEC_ID_AAC:
-        case AV_CODEC_ID_AC3:
-        case AV_CODEC_ID_EAC3:
-        case AV_CODEC_ID_OPUS:
-        case AV_CODEC_ID_VORBIS:
-        case AV_CODEC_ID_MP1:
-        case AV_CODEC_ID_MP2:
-        case AV_CODEC_ID_MP3:
-            return AV_SAMPLE_FMT_FLTP;
-        case AV_CODEC_ID_DTS: // core, High Resolution and Express are float
-            if (!IsLosslessDts(par->profile)) return AV_SAMPLE_FMT_FLTP;
-            return bits == 16 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S32P;
-        case AV_CODEC_ID_TRUEHD: // 24 bits when the container doesn't say
-            return bits > 0 && bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
-        case AV_CODEC_ID_FLAC:
-            if (bits == 0) return AV_SAMPLE_FMT_NONE;
-            return bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
-        case AV_CODEC_ID_ALAC:
-            if (bits == 0) return AV_SAMPLE_FMT_NONE;
-            return bits <= 16 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S32P;
-        case AV_CODEC_ID_PCM_U8:
-            return AV_SAMPLE_FMT_U8;
-        case AV_CODEC_ID_PCM_S16LE:
-        case AV_CODEC_ID_PCM_S16BE:
-            return AV_SAMPLE_FMT_S16;
-        case AV_CODEC_ID_PCM_S24LE:
-        case AV_CODEC_ID_PCM_S24BE:
-        case AV_CODEC_ID_PCM_S32LE:
-        case AV_CODEC_ID_PCM_S32BE:
-            return AV_SAMPLE_FMT_S32;
-        case AV_CODEC_ID_PCM_F32LE:
-            return AV_SAMPLE_FMT_FLT;
-        case AV_CODEC_ID_PCM_F64LE:
-            return AV_SAMPLE_FMT_DBL;
-        default:
-            return AV_SAMPLE_FMT_NONE;
         }
     }
 

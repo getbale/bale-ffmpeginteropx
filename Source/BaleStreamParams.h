@@ -19,7 +19,8 @@ extern "C"
 #include "bale_codecpar.h"
 
 // Fills an AVStream that has no demuxer behind it: the video parameters from the container's values and what
-// bale_codecpar derived from the bitstream, and extradata. Free of WinRT, so it also compiles outside the wrapper.
+// bale_codecpar derived from the bitstream, extradata, and the audio sample format FFmpeg's decoders settle on.
+// Free of WinRT, so it also compiles outside the wrapper.
 class BaleStreamParams
 {
 public:
@@ -87,7 +88,84 @@ public:
         return rotation != 0 ? AddDisplayMatrix(rotation, par) : 0;
     }
 
+    // bits_per_raw_sample as FFmpeg's decoder sets it, from the codec configuration where that states it; 0 = unknown
+    // or not set by that decoder.
+    static int AudioRawSampleBits(const AVCodecParameters* par)
+    {
+        switch (par->codec_id)
+        {
+        case AV_CODEC_ID_FLAC: // STREAMINFO: 20 bits sample rate, 3 bits channels - 1, 5 bits depth - 1, from byte 10
+            if (par->extradata_size >= 34) return (((par->extradata[12] & 1) << 4) | (par->extradata[13] >> 4)) + 1;
+            return par->bits_per_coded_sample;
+        case AV_CODEC_ID_ALAC: // 12-byte atom header, then the magic cookie with its bit depth at byte 5
+            return par->extradata_size >= 36 ? par->extradata[17] : par->bits_per_coded_sample;
+        case AV_CODEC_ID_TRUEHD:
+            return par->bits_per_coded_sample;
+        case AV_CODEC_ID_DTS:
+            return IsLosslessDts(par->profile) ? (par->bits_per_coded_sample == 16 ? 16 : 24) : 0;
+        case AV_CODEC_ID_PCM_S24LE:
+        case AV_CODEC_ID_PCM_S24BE:
+            return 24;
+        case AV_CODEC_ID_PCM_S32LE:
+        case AV_CODEC_ID_PCM_S32BE:
+            return 32;
+        default:
+            return 0;
+        }
+    }
+
+    // The sample format FFmpeg's decoder settles on (with no request_sample_fmt): the wrapper reads it before the
+    // decoder has seen a packet. NONE for codecs not listed (the decoder's own init sets it, if it can).
+    static AVSampleFormat AudioSampleFormat(const AVCodecParameters* par)
+    {
+        int bits = par->bits_per_raw_sample;
+        switch (par->codec_id)
+        {
+        case AV_CODEC_ID_AAC:
+        case AV_CODEC_ID_AC3:
+        case AV_CODEC_ID_EAC3:
+        case AV_CODEC_ID_OPUS:
+        case AV_CODEC_ID_VORBIS:
+        case AV_CODEC_ID_MP1:
+        case AV_CODEC_ID_MP2:
+        case AV_CODEC_ID_MP3:
+            return AV_SAMPLE_FMT_FLTP;
+        case AV_CODEC_ID_DTS: // core, High Resolution and Express are float
+            if (!IsLosslessDts(par->profile)) return AV_SAMPLE_FMT_FLTP;
+            return bits == 16 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S32P;
+        case AV_CODEC_ID_TRUEHD: // 24 bits when the container doesn't say
+            return bits > 0 && bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+        case AV_CODEC_ID_FLAC:
+            if (bits == 0) return AV_SAMPLE_FMT_NONE;
+            return bits <= 16 ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+        case AV_CODEC_ID_ALAC:
+            if (bits == 0) return AV_SAMPLE_FMT_NONE;
+            return bits <= 16 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S32P;
+        case AV_CODEC_ID_PCM_U8:
+            return AV_SAMPLE_FMT_U8;
+        case AV_CODEC_ID_PCM_S16LE:
+        case AV_CODEC_ID_PCM_S16BE:
+            return AV_SAMPLE_FMT_S16;
+        case AV_CODEC_ID_PCM_S24LE:
+        case AV_CODEC_ID_PCM_S24BE:
+        case AV_CODEC_ID_PCM_S32LE:
+        case AV_CODEC_ID_PCM_S32BE:
+            return AV_SAMPLE_FMT_S32;
+        case AV_CODEC_ID_PCM_F32LE:
+            return AV_SAMPLE_FMT_FLT;
+        case AV_CODEC_ID_PCM_F64LE:
+            return AV_SAMPLE_FMT_DBL;
+        default:
+            return AV_SAMPLE_FMT_NONE;
+        }
+    }
+
 private:
+    static bool IsLosslessDts(int profile)
+    {
+        return profile == AV_PROFILE_DTS_HD_MA || profile == AV_PROFILE_DTS_HD_MA_X || profile == AV_PROFILE_DTS_HD_MA_X_IMAX;
+    }
+
     static AVRational Ratio(uint32_t num, uint32_t den)
     {
         AVRational ratio = { 0, 1 };
