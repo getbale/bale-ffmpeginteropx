@@ -352,10 +352,10 @@ static void TestRefusedTracks()
     auto aac = Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_ADTS);
     refuse(__LINE__, {}, PacketSourceContext::TrackList);
     refuse(__LINE__, { H264(), H264() }, PacketSourceContext::TrackList);
-    refuse(__LINE__, { aac, aac }, PacketSourceContext::TrackList);
-    refuse(__LINE__, { H264(), aac, aac }, PacketSourceContext::TrackList);
 
-    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.kind = 3; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.kind = 0; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.kind = 5; }) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.kind = HUITZIL_PKS_SUBTITLE; }) }, PacketSourceContext::TrackValue);
     refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.codec = 3; }) }, PacketSourceContext::TrackValue);
     refuse(__LINE__, { changed(H264(), [](huitzil_pks_track& t) { t.codec = HUITZIL_PKS_AAC; }) }, PacketSourceContext::TrackValue);
     refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.codec = HUITZIL_PKS_H264; }) }, PacketSourceContext::TrackValue);
@@ -406,9 +406,12 @@ static void TestFailingOpenSteps()
     huitzil_pks_api table = api;
     table.struct_size--;
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);
-    table = api;
-    table.version = 2;
-    ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);
+    for (uint32_t version : { 1u, 3u })
+    {
+        table = api;
+        table.version = version;
+        ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);
+    }
     table = api;
     table.free_packet = nullptr;
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);

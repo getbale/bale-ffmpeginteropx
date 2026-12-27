@@ -12,6 +12,7 @@ extern "C"
 #include <libavcodec/packet.h>
 #include <libavformat/avformat.h>
 #include <libavutil/buffer.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/log.h>
 #include <libavutil/mathematics.h>
 }
@@ -37,7 +38,7 @@ static_assert(AV_INPUT_BUFFER_PADDING_SIZE <= 64, "a packet source pads its payl
 // source alive for Interrupt and Cancel and is never held over a blocking call, so those two return at once.
 //
 // Log (av_log INFO, numbers only):
-//   Packet source: opened streams=%d landed_us=%lld duration_us=%lld
+//   Packet source: opened container=%d streams=%d landed_us=%lld zero_us=%lld duration_us=%lld
 //   Packet source: open failed step=%d stream=%d (%d)    (PacketSourceContext::FailStep, then its code)
 //   Packet source: closed packets=%lld errors=%lld seeks=%lld seek_errors=%lld
 class PacketSourceReader : public PacketReader
@@ -197,15 +198,16 @@ private:
         int result = PacketSourceContext::Build(api, source, info, videoParams, context, failure);
         if (result < 0) return result;
         self->opened = true;
-        av_log(nullptr, AV_LOG_INFO, "Packet source: opened streams=%d landed_us=%lld duration_us=%lld\n",
-            static_cast<int>((*context)->nb_streams), static_cast<long long>(info.landed_us), static_cast<long long>(info.duration_us));
+        av_log(nullptr, AV_LOG_INFO, "Packet source: opened container=%d streams=%d landed_us=%lld zero_us=%lld duration_us=%lld\n",
+            static_cast<int>(info.container), static_cast<int>((*context)->nb_streams), static_cast<long long>(info.landed_us),
+            static_cast<long long>(info.zero_us), static_cast<long long>(info.duration_us));
         reader = std::move(self);
         return 0;
     }
 
     static bool IsUsable(const huitzil_pks_api* api)
     {
-        return api && api->struct_size >= sizeof(huitzil_pks_api) && api->version == 1 && api->wait_open && api->track && api->read &&
+        return api && api->struct_size >= sizeof(huitzil_pks_api) && api->version == 2 && api->wait_open && api->track && api->read &&
             api->seek && api->interrupt_read && api->cancel && api->retain && api->release && api->free_packet;
     }
 
@@ -221,6 +223,17 @@ private:
         packet->duration = source.duration == INT64_MIN ? 0 : source.duration;
         packet->pos = -1;
         packet->flags = static_cast<int>(source.flags & (HUITZIL_PKS_KEY | HUITZIL_PKS_CORRUPT));
+
+        // Lead-in and end padding (encoder delay, Opus pre-skip, edit lists): libavcodec and the wrapper's own
+        // decoders trim them from this side data.
+        if (source.trim_start != 0 || source.trim_end != 0)
+        {
+            uint8_t* skip = av_packet_new_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, 10);
+            if (!skip) return AVERROR(ENOMEM);
+            AV_WL32(skip, source.trim_start);
+            AV_WL32(skip + 4, source.trim_end);
+            AV_WL16(skip + 8, 0); // the reasons, unknown
+        }
 
         if (source.new_extradata_size == 0) return 0;
         if (!source.new_extradata || source.new_extradata_size > MaxSize) return AVERROR_INVALIDDATA;

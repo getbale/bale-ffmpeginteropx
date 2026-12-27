@@ -1734,7 +1734,8 @@ No payload is copied and no thread added. Not run on the console yet.
 ## Packet source option (bale_packet_source)
 
 The app can hand the wrapper a ready packet source: a C function table and an object behind it, as
-`Source/huitzil_packet_source.h` describes. The wrapper reads and seeks it instead of libavformat; libavcodec and the
+`Source/huitzil_packet_source.h` (interface version 2, HuitzilAV) describes: an HLS source, or a file source for MKV
+and MP4. The wrapper reads and seeks it instead of libavformat; libavcodec and the
 system decoders work as before. `Source/PacketSourceReader.h` is the reader, `Source/PacketSourceContext.h` builds
 the `AVFormatContext` the sample providers need.
 
@@ -1757,12 +1758,35 @@ Ownership:
   media source closes or the open fails. The app may drop its own after that.
 - Packets can outlive the media source and the object. The library with the table stays loaded until they are freed.
 
-Tracks: at most one video track (H.264 or HEVC, Annex B or length-prefixed) and one audio track (AAC, AC-3, E-AC-3);
-anything else fails the open. Video needs its parameter sets in the extradata, in the form `packaging` states:
-`bale_codecpar_video` (bale_gpu.dll) derives profile, size and pixel format from them. AAC needs a config, or ADTS
-packets and no extradata.
+Tracks: one stream per track, in the source's order. A file source lists every track of the file, so the stream
+numbers, the audio ordinals (`bale_audio_ordinal`) and the subtitle list are the same as with libavformat.
 
-The player's zero is the first keyframe (`landed_us`), not the start of the earliest track.
+- Read tracks: at most one video track (H.264 or HEVC, Annex B or length-prefixed), any number of audio tracks (AAC,
+  AC-3, E-AC-3, DTS, TrueHD, FLAC, Opus, Vorbis, MP3, MP2, ALAC, PCM), subtitle tracks (DVD, DVB, PGS, SRT, ASS,
+  WebVTT). At least one video or audio track. Every audio track is read, so switching tracks works as before.
+- Tracks listed but not read (`HUITZIL_PKS_NOT_READ`): subtitle tracks stay subtitle streams that get no packets
+  (the app reopens to show another one); other kinds become data streams. An unread audio track fails the open.
+- Video needs its parameter sets in the extradata, in the form `packaging` states: `bale_codecpar_video`
+  (bale_gpu.dll) derives profile, size and pixel format from them. AAC needs a config, or ADTS packets and no
+  extradata. FLAC, ALAC, Opus and Vorbis need theirs (STREAMINFO, the alac box, OpusHead, the Vorbis headers). PCM
+  needs its sample size (8, 16, 24, 32; 32 or 64 for float).
+- Channels: the count only; FFmpeg's default layout for it until a decoder states its own. DTS has no profile here:
+  a stated sample size means lossless DTS-HD MA (S16P or S32P, as FFmpeg's decoder outputs it), none means float.
+- A packet's `trim_start` and `trim_end` become `AV_PKT_DATA_SKIP_SAMPLES`, as libavformat states encoder delay,
+  Opus pre-skip and edit lists; libavcodec and the wrapper's own decoders drop those samples.
+
+The player's zero: for a file the film's zero (`zero_us`, its first picture or audible sample, wherever it opened),
+so the app opens a film at its place with the start position or `bale_start_*`. For HLS the first keyframe
+(`landed_us`), not the start of the earliest track.
+
+Checked on Linux (`bale/tests/packet-source/run.sh`, plain and with the address, undefined behaviour and thread
+sanitizers) against FFmpeg itself (libavcodec 63): every sound format above except MP3 (no encoder) is encoded with FFmpeg's
+encoder, read through the reader and decoded with FFmpeg's decoder from the stated parameters. The decoder's format
+after opening is the format of its frames in every case, and two different trims differ by exactly the samples they
+name, also for Opus and Vorbis, where a start trim replaces the lead-in the decoder drops by itself (as libavformat's
+side data does). FFmpeg's TrueHD decoder drops the packets before the first major sync, the trims on them too; Bale's
+own TrueHD decoder trims itself. A file with five audio tracks, unread subtitle, font and video tracks keeps its
+track numbers.
 
 Results of a read:
 
@@ -1776,7 +1800,7 @@ Results of a read:
 A seek interrupts a read that waits for data. One that fails (`HUITZIL_PKS_E_NOT_LISTED` or another error) keeps the
 buffered packets. Closing the media source cancels the source first, so it doesn't wait for a blocked read.
 
-    Packet source: opened streams=%d landed_us=%lld duration_us=%lld
+    Packet source: opened container=%d streams=%d landed_us=%lld zero_us=%lld duration_us=%lld
     Packet source: open failed step=%d stream=%d (%d)
     Packet source: closed packets=%lld errors=%lld seeks=%lld seek_errors=%lld
 
@@ -1784,15 +1808,15 @@ Steps, and the code after them (0 where none is named; stream is -1 outside a tr
 
 | step | meaning | code |
 |---|---|---|
-| 1 | null, too small or incomplete table, not version 1, or no object | |
+| 1 | null, too small or incomplete table, not version 2, or no object | |
 | 2 | `wait_open` failed | `HUITZIL_PKS_*` |
 | 3 | `track` failed | `HUITZIL_PKS_*` |
-| 4 | no track, or a second one of a kind | number of tracks |
-| 5 | unknown kind, codec or packaging, time base out of range, or no `landed_us` | |
+| 4 | no read video or audio track, more than 1024 tracks, or a second read video track | number of tracks |
+| 5 | unknown kind, codec, packaging or container, an unread audio track, time base out of range, or no zero (`zero_us` for a file, `landed_us` for HLS) | |
 | 6 | extradata missing or not in the stated form | |
 | 7 | no profile, size or pixel format | `bale_codecpar_video`'s result, 0 without bale_gpu.dll |
 | 8 | audio without sample rate or channels | |
-| 9 | FFmpeg has neither the hls nor the mpegts input format (only the name is used) | |
+| 9 | FFmpeg lacks the input format: matroska or mov for a file, both hls and mpegts for HLS (only the name is used) | |
 | 10 | out of memory | |
 
 Sized for the console's memory and slow idle RAM copies (3328 MiB per app, copies 3.6-4x slower): no payload copy

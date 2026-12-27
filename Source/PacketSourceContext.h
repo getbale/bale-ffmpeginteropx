@@ -17,8 +17,14 @@ extern "C"
 
 static_assert(INT64_MIN == AV_NOPTS_VALUE, "huitzil_packet_source.h and FFmpeg share the unknown timestamp");
 
-// Builds an AVFormatContext from the tracks of an open packet source (huitzil_packet_source.h), for PacketSourceReader.h
-// to play from. At most one video track (H.264, HEVC) and one audio track (AAC, AC-3, E-AC-3).
+// Builds an AVFormatContext from the tracks of an open packet source (huitzil_packet_source.h, interface version 2),
+// for PacketSourceReader.h to play from. One stream per track, in the source's order, so stream indices are the
+// tracks' numbers in the file:
+// - read tracks: at most one video track (H.264, HEVC); any number of audio tracks (AAC, AC-3, E-AC-3, DTS, TrueHD,
+//   FLAC, Opus, Vorbis, MP3, MP2, ALAC, PCM); subtitle tracks (DVD, DVB, PGS, SRT, ASS, WebVTT).
+// - tracks the source lists but doesn't read (HUITZIL_PKS_NOT_READ): a subtitle track stays a subtitle stream, so
+//   the subtitle list is the same as libavformat's; it gets no packets. Other kinds become data streams. An unread
+//   audio track refuses the source: the app counts and switches audio tracks, and every one of them must play.
 //
 // The context has no demuxer behind it (pb and priv_data are null): free it with avformat_free_context, never with
 // avformat_close_input. It owns copies of everything; it doesn't refer to the source after Build.
@@ -36,12 +42,12 @@ public:
         Api = 1,          // the function table's size, version or a missing function
         WaitOpen = 2,     // wait_open (code: HUITZIL_PKS_*)
         TrackCall = 3,    // track (code: HUITZIL_PKS_*)
-        TrackList = 4,    // no track, or a second one of a kind (code: how many tracks)
-        TrackValue = 5,   // unknown kind, codec or packaging, or a value out of range
+        TrackList = 4,    // no read video or audio track, too many tracks, or a second read video track (code: how many tracks)
+        TrackValue = 5,   // unknown kind, codec, packaging or container, an unread audio track, or a value out of range
         Extradata = 6,    // missing, or not in the form the packaging states
         VideoValues = 7,  // no profile, size or pixel format (code: bale_codecpar_video's result, 0 without it)
-        AudioValues = 8,  // no sample rate or channels
-        InputFormat = 9,  // this FFmpeg has neither the hls nor the mpegts input format
+        AudioValues = 8,  // no sample rate or channels, or a sample size above 64 bits
+        InputFormat = 9,  // this FFmpeg lacks the container's input format (files) or both hls and mpegts
         OutOfMemory = 10,
     };
 
@@ -97,28 +103,27 @@ private:
     static int BuildImpl(const huitzil_pks_api* api, huitzil_pks_source* source, const huitzil_pks_info& info, VideoParams videoParams,
         AVFormatContext* context, Failure& failure)
     {
+        bool file = info.container == HUITZIL_PKS_MKV || info.container == HUITZIL_PKS_MP4;
+        if (!file && info.container != 0 && info.container != HUITZIL_PKS_HLS) return Fail(failure, TrackValue);
         // Before the streams: avformat_new_stream sets them up as a demuxer's only when there is an iformat.
         // The wrapper reads its name.
-        context->iformat = av_find_input_format("hls");
-        if (!context->iformat) context->iformat = av_find_input_format("mpegts");
+        context->iformat = InputFormatFor(info.container);
         if (!context->iformat) return Fail(failure, InputFormat, 0, AVERROR_DEMUXER_NOT_FOUND);
         // FFmpegReader takes a null url for a local file, which turns on its clean-audio re-seek.
         context->url = av_strdup("");
         if (!context->url) return AVERROR(ENOMEM);
 
-        // The player's zero is the first keyframe, not the earliest track: audio may start before it. The wrapper
-        // subtracts start_time in 100 ns units.
-        if (info.landed_us == AV_NOPTS_VALUE || info.landed_us > INT64_MAX / 10 || info.landed_us < INT64_MIN / 10)
-        {
-            return Fail(failure, TrackValue);
-        }
+        // The player's zero: the film's for a file (its first picture or audible sample, wherever it opened), the
+        // first keyframe for HLS, where audio may start before it. The wrapper subtracts start_time in 100 ns units.
+        int64_t zero = file ? info.zero_us : info.landed_us;
+        if (zero == AV_NOPTS_VALUE || zero > INT64_MAX / 10 || zero < INT64_MIN / 10) return Fail(failure, TrackValue);
         static_assert(AV_TIME_BASE == 1000000, "the source's microseconds are AV_TIME_BASE units");
-        context->start_time = info.landed_us;
+        context->start_time = zero;
         context->duration = info.duration_us;
 
-        if (info.track_count == 0 || info.track_count > 2) return Fail(failure, TrackList, ClampToInt(info.track_count));
-        bool hasVideo = false;
-        bool hasAudio = false;
+        if (info.track_count == 0 || info.track_count > MaxTracks) return Fail(failure, TrackList, ClampToInt(info.track_count));
+        int readVideo = 0;
+        int read = 0;
         for (uint32_t i = 0; i < info.track_count; i++)
         {
             failure.stream = static_cast<int>(i);
@@ -126,15 +131,30 @@ private:
             track.struct_size = sizeof(huitzil_pks_track);
             int32_t result = api->track(source, i, &track);
             if (result != HUITZIL_PKS_OK) return Fail(failure, TrackCall, result, ErrorFor(result));
-            if (track.kind != HUITZIL_PKS_VIDEO && track.kind != HUITZIL_PKS_AUDIO) return Fail(failure, TrackValue);
-            bool& seen = track.kind == HUITZIL_PKS_VIDEO ? hasVideo : hasAudio;
-            if (seen) return Fail(failure, TrackList, ClampToInt(info.track_count));
-            seen = true;
+            if (track.kind < HUITZIL_PKS_VIDEO || track.kind > HUITZIL_PKS_OTHER) return Fail(failure, TrackValue);
+            bool isRead = IsRead(track);
+            if (!isRead && track.kind == HUITZIL_PKS_AUDIO) return Fail(failure, TrackValue);
+            if (isRead && track.kind == HUITZIL_PKS_VIDEO && ++readVideo > 1) return Fail(failure, TrackList, ClampToInt(info.track_count));
+            if (isRead && (track.kind == HUITZIL_PKS_VIDEO || track.kind == HUITZIL_PKS_AUDIO)) read++;
             int error = AddStream(track, videoParams, context, failure);
             if (error < 0) return error;
-            if (track.kind == HUITZIL_PKS_VIDEO) AlignStartTime(context->streams[i], context);
+            if (isRead && track.kind == HUITZIL_PKS_VIDEO) AlignStartTime(context->streams[i], context);
         }
-        return 0;
+        failure.stream = -1;
+        return read > 0 ? 0 : Fail(failure, TrackList, ClampToInt(info.track_count));
+    }
+
+    static const AVInputFormat* InputFormatFor(uint32_t container)
+    {
+        if (container == HUITZIL_PKS_MKV) return av_find_input_format("matroska");
+        if (container == HUITZIL_PKS_MP4) return av_find_input_format("mov");
+        const AVInputFormat* format = av_find_input_format("hls");
+        return format ? format : av_find_input_format("mpegts");
+    }
+
+    static bool IsRead(const huitzil_pks_track& track)
+    {
+        return (track.flags & HUITZIL_PKS_NOT_READ) == 0;
     }
 
     // Where start_time is the video's start apart from rounding, makes it the value MediaSampleProvider's
@@ -151,34 +171,98 @@ private:
 
     static int AddStream(const huitzil_pks_track& track, VideoParams videoParams, AVFormatContext* context, Failure& failure)
     {
-        AVCodecID codecId = CodecId(track);
-        if (codecId == AV_CODEC_ID_NONE || track.tb_num == 0 || track.tb_den == 0 || track.tb_num > INT_MAX || track.tb_den > INT_MAX)
+        AVMediaType type = MediaType(track);
+        AVCodecID codecId = CodecId(track, type);
+        bool played = IsRead(track) && type != AVMEDIA_TYPE_DATA;
+        if (played && codecId == AV_CODEC_ID_NONE) return Fail(failure, TrackValue);
+        if (played && (track.tb_num == 0 || track.tb_den == 0 || track.tb_num > INT_MAX || track.tb_den > INT_MAX))
         {
             return Fail(failure, TrackValue);
         }
         AVStream* stream = avformat_new_stream(context, nullptr);
         if (!stream) return AVERROR(ENOMEM);
-        stream->time_base = { static_cast<int>(track.tb_num), static_cast<int>(track.tb_den) };
-        stream->start_time = track.start;
-        stream->codecpar->codec_type = track.kind == HUITZIL_PKS_VIDEO ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO;
+        // An unread track may have no time base; the wrapper still divides by it.
+        stream->time_base = { 1, 1000 };
+        if (track.tb_num != 0 && track.tb_den != 0 && track.tb_num <= INT_MAX && track.tb_den <= INT_MAX)
+        {
+            stream->time_base = { static_cast<int>(track.tb_num), static_cast<int>(track.tb_den) };
+            stream->start_time = track.start;
+        }
+        stream->codecpar->codec_type = type;
         stream->codecpar->codec_id = codecId;
-        if (track.extradata_size > 0 && !track.extradata) return Fail(failure, Extradata);
+        if (type == AVMEDIA_TYPE_DATA) return 0;
+        // An unread subtitle track is only listed: whatever its extradata, it doesn't refuse the source.
+        if (track.extradata_size > 0 && !track.extradata) return played ? Fail(failure, Extradata) : 0;
         int error = BaleStreamParams::SetExtradata(stream->codecpar, track.extradata, track.extradata_size);
         if (error < 0) return Fail(failure, Extradata, 0, error);
-        return track.kind == HUITZIL_PKS_VIDEO ? FillVideo(track, videoParams, stream, failure) : FillAudio(track, stream->codecpar, failure);
+        switch (type)
+        {
+        case AVMEDIA_TYPE_VIDEO: return FillVideo(track, videoParams, stream, failure);
+        case AVMEDIA_TYPE_AUDIO: return FillAudio(track, stream->codecpar, failure);
+        default: return FillSubtitle(track, stream->codecpar);
+        }
+    }
+
+    // Unread video and other tracks are data: nothing in the wrapper looks at them.
+    static AVMediaType MediaType(const huitzil_pks_track& track)
+    {
+        switch (track.kind)
+        {
+        case HUITZIL_PKS_VIDEO: return IsRead(track) ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_DATA;
+        case HUITZIL_PKS_AUDIO: return AVMEDIA_TYPE_AUDIO;
+        case HUITZIL_PKS_SUBTITLE: return AVMEDIA_TYPE_SUBTITLE;
+        default: return AVMEDIA_TYPE_DATA;
+        }
     }
 
     // NONE when the codec is unknown or not of the track's kind.
-    static AVCodecID CodecId(const huitzil_pks_track& track)
+    static AVCodecID CodecId(const huitzil_pks_track& track, AVMediaType type)
     {
-        bool video = track.kind == HUITZIL_PKS_VIDEO;
+        AVCodecID codecId = AV_CODEC_ID_NONE;
+        AVMediaType codecType = AVMEDIA_TYPE_AUDIO;
         switch (track.codec)
         {
-        case HUITZIL_PKS_H264: return video ? AV_CODEC_ID_H264 : AV_CODEC_ID_NONE;
-        case HUITZIL_PKS_HEVC: return video ? AV_CODEC_ID_HEVC : AV_CODEC_ID_NONE;
-        case HUITZIL_PKS_AAC: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_AAC;
-        case HUITZIL_PKS_AC3: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_AC3;
-        case HUITZIL_PKS_EAC3: return video ? AV_CODEC_ID_NONE : AV_CODEC_ID_EAC3;
+        case HUITZIL_PKS_H264: codecId = AV_CODEC_ID_H264; codecType = AVMEDIA_TYPE_VIDEO; break;
+        case HUITZIL_PKS_HEVC: codecId = AV_CODEC_ID_HEVC; codecType = AVMEDIA_TYPE_VIDEO; break;
+        case HUITZIL_PKS_AAC: codecId = AV_CODEC_ID_AAC; break;
+        case HUITZIL_PKS_AC3: codecId = AV_CODEC_ID_AC3; break;
+        case HUITZIL_PKS_EAC3: codecId = AV_CODEC_ID_EAC3; break;
+        case HUITZIL_PKS_DTS: codecId = AV_CODEC_ID_DTS; break;
+        case HUITZIL_PKS_TRUEHD: codecId = AV_CODEC_ID_TRUEHD; break;
+        case HUITZIL_PKS_FLAC: codecId = AV_CODEC_ID_FLAC; break;
+        case HUITZIL_PKS_OPUS: codecId = AV_CODEC_ID_OPUS; break;
+        case HUITZIL_PKS_VORBIS: codecId = AV_CODEC_ID_VORBIS; break;
+        case HUITZIL_PKS_MP3: codecId = AV_CODEC_ID_MP3; break;
+        case HUITZIL_PKS_MP2: codecId = AV_CODEC_ID_MP2; break;
+        case HUITZIL_PKS_ALAC: codecId = AV_CODEC_ID_ALAC; break;
+        case HUITZIL_PKS_PCM: codecId = PcmCodecId(track); break;
+        case HUITZIL_PKS_DVD_SUB: codecId = AV_CODEC_ID_DVD_SUBTITLE; codecType = AVMEDIA_TYPE_SUBTITLE; break;
+        case HUITZIL_PKS_DVB_SUB: codecId = AV_CODEC_ID_DVB_SUBTITLE; codecType = AVMEDIA_TYPE_SUBTITLE; break;
+        case HUITZIL_PKS_PGS: codecId = AV_CODEC_ID_HDMV_PGS_SUBTITLE; codecType = AVMEDIA_TYPE_SUBTITLE; break;
+        case HUITZIL_PKS_SRT: codecId = AV_CODEC_ID_SUBRIP; codecType = AVMEDIA_TYPE_SUBTITLE; break;
+        case HUITZIL_PKS_ASS: codecId = AV_CODEC_ID_ASS; codecType = AVMEDIA_TYPE_SUBTITLE; break;
+        case HUITZIL_PKS_WEBVTT: codecId = AV_CODEC_ID_WEBVTT; codecType = AVMEDIA_TYPE_SUBTITLE; break;
+        default: break;
+        }
+        return codecType == type ? codecId : AV_CODEC_ID_NONE;
+    }
+
+    // From the sample size and kind; NONE for a combination FFmpeg has no codec for.
+    static AVCodecID PcmCodecId(const huitzil_pks_track& track)
+    {
+        if (!(track.valid & HUITZIL_PKS_BITS)) return AV_CODEC_ID_NONE;
+        uint32_t bits = track.bits_per_sample;
+        switch (track.pcm)
+        {
+        case HUITZIL_PKS_UNSIGNED: return bits == 8 ? AV_CODEC_ID_PCM_U8 : AV_CODEC_ID_NONE;
+        case HUITZIL_PKS_INT_LE:
+            return bits == 8 ? AV_CODEC_ID_PCM_S8 : bits == 16 ? AV_CODEC_ID_PCM_S16LE : bits == 24 ? AV_CODEC_ID_PCM_S24LE
+                : bits == 32 ? AV_CODEC_ID_PCM_S32LE : AV_CODEC_ID_NONE;
+        case HUITZIL_PKS_INT_BE:
+            return bits == 8 ? AV_CODEC_ID_PCM_S8 : bits == 16 ? AV_CODEC_ID_PCM_S16BE : bits == 24 ? AV_CODEC_ID_PCM_S24BE
+                : bits == 32 ? AV_CODEC_ID_PCM_S32BE : AV_CODEC_ID_NONE;
+        case HUITZIL_PKS_FLOAT_LE: return bits == 32 ? AV_CODEC_ID_PCM_F32LE : bits == 64 ? AV_CODEC_ID_PCM_F64LE : AV_CODEC_ID_NONE;
+        case HUITZIL_PKS_FLOAT_BE: return bits == 32 ? AV_CODEC_ID_PCM_F32BE : bits == 64 ? AV_CODEC_ID_PCM_F64BE : AV_CODEC_ID_NONE;
         default: return AV_CODEC_ID_NONE;
         }
     }
@@ -331,6 +415,7 @@ private:
         if (adts && track.codec != HUITZIL_PKS_AAC) return Fail(failure, TrackValue);
         // CreateAudioSampleProvider takes AAC without extradata for ADTS, and only that.
         if (track.codec == HUITZIL_PKS_AAC && adts != (par->extradata_size == 0)) return Fail(failure, Extradata);
+        if (par->extradata_size < MinExtradata(par->codec_id)) return Fail(failure, Extradata);
 
         constexpr uint32_t needed = HUITZIL_PKS_SAMPLE_RATE | HUITZIL_PKS_CHANNELS;
         if ((track.valid & needed) != needed || track.sample_rate == 0 || track.sample_rate > INT_MAX ||
@@ -340,12 +425,40 @@ private:
         }
         par->sample_rate = static_cast<int>(track.sample_rate);
         av_channel_layout_default(&par->ch_layout, static_cast<int>(track.channels));
+        uint32_t bits = (track.valid & HUITZIL_PKS_BITS) ? track.bits_per_sample : 0;
+        if (bits > 64) return Fail(failure, AudioValues);
+        // FLAC and ALAC state it in their configuration, which AudioRawSampleBits reads.
+        par->bits_per_coded_sample = bits > 0 ? static_cast<int>(bits) : av_get_bits_per_sample(par->codec_id);
+        if (track.codec == HUITZIL_PKS_AAC && !adts) par->profile = AacProfile(par);
         // What FFmpeg's decoders of these codecs output: the wrapper reads it before they have seen a packet.
-        par->format = AV_SAMPLE_FMT_FLTP;
+        if (par->codec_id == AV_CODEC_ID_DTS)
+        {
+            // No profile here: a sample size means lossless DTS-HD MA, as FFmpeg's decoder outputs it.
+            par->bits_per_raw_sample = bits == 0 ? 0 : bits <= 16 ? 16 : 24;
+            par->format = bits == 0 ? AV_SAMPLE_FMT_FLTP : bits <= 16 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S32P;
+        }
+        else
+        {
+            par->bits_per_raw_sample = BaleStreamParams::AudioRawSampleBits(par);
+            par->format = BaleStreamParams::AudioSampleFormat(par);
+        }
         if (track.codec == HUITZIL_PKS_AAC) par->frame_size = 1024;
         if (track.codec == HUITZIL_PKS_AC3) par->frame_size = 1536; // E-AC-3 frames vary: 256 to 1536
-        if (track.codec == HUITZIL_PKS_AAC && !adts) par->profile = AacProfile(par);
         return 0;
+    }
+
+    // The configuration FFmpeg's decoder needs before the first packet: STREAMINFO, the alac box with its 12-byte
+    // header, OpusHead, the three Vorbis headers.
+    static int MinExtradata(AVCodecID codecId)
+    {
+        switch (codecId)
+        {
+        case AV_CODEC_ID_FLAC: return 34;
+        case AV_CODEC_ID_ALAC: return 36;
+        case AV_CODEC_ID_OPUS: return 19;
+        case AV_CODEC_ID_VORBIS: return 3;
+        default: return 0;
+        }
     }
 
     // From the AudioSpecificConfig's object type (5 bits; 31 = 32 plus the next 6). FFmpeg's profiles are the object
@@ -361,5 +474,17 @@ private:
         return objectType > 0 ? objectType - 1 : AV_PROFILE_UNKNOWN;
     }
 
+    // Subtitles
+
+    // The picture subtitles take their size from their extradata or packets; the container's, where stated, as
+    // libavformat sets it.
+    static int FillSubtitle(const huitzil_pks_track& track, AVCodecParameters* par)
+    {
+        if ((track.valid & HUITZIL_PKS_WIDTH) && track.width <= INT_MAX) par->width = static_cast<int>(track.width);
+        if ((track.valid & HUITZIL_PKS_HEIGHT) && track.height <= INT_MAX) par->height = static_cast<int>(track.height);
+        return 0;
+    }
+
     static constexpr uint32_t MaxChannels = 64;
+    static constexpr uint32_t MaxTracks = 1024; // far above real files; the wrapper keeps a slot per stream
 };

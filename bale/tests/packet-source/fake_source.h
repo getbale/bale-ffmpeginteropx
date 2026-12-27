@@ -116,7 +116,7 @@ struct huitzil_pks_source
     {
         FakeStep step;
         auto token = fakeTokens.Make(size);
-        step.packet = { sizeof(huitzil_pks_packet), track, HUITZIL_PKS_KEY, pts, pts - 1, 10, token->data, size, token, nullptr, 0, {} };
+        step.packet = { sizeof(huitzil_pks_packet), track, HUITZIL_PKS_KEY, pts, pts - 1, 10, token->data, size, token, nullptr, 0, 0, 0, {} };
         return step;
     }
 
@@ -201,7 +201,7 @@ namespace fake
     {
         huitzil_pks_api api{};
         api.struct_size = sizeof(huitzil_pks_api);
-        api.version = 1;
+        api.version = 2;
         api.wait_open = WaitOpen;
         api.track = Track;
         api.read = Read;
