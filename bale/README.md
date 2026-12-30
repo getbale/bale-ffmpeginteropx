@@ -1897,8 +1897,10 @@ subtitles inside films (`AV_CODEC_ID_HDMV_PGS_SUBTITLE`, Matroska and MPEG-TS se
 header) with `bale_sub_pgs_*` ABI 1 in Bale's `bale_gpu.dll` (Bale's own Rust decoder; contract in
 `Source/bale_sub_pgs.h`, loader in `Source/BaleSubPgs.h`). Like the DVD and DVB keys it applies only to the
 stream that feeds Bale's bitmap subtitle sink; the ImageCue path stays on avcodec. Each packet goes to
-`bale_sub_pgs_decode`; an event is pushed with the avcodec path's timing for PGS: start = the pts of the packet
-that completes the display set, open-ended until the next event, which may be a clear (no rects). The canvas is
+`bale_sub_pgs_decode` (also segments without a pts); an event starts at the set's display time, the pts of the
+packet that began with its presentation composition segment (0x16), else the completing packet's, and stays
+open-ended until the next event, which may be a clear (no rects). In Matroska a packet holds the whole set; in
+MPEG-TS each segment is a packet and the END segment's time may lie before the composition's (bale.153). The canvas is
 the set's composition size. Forced flags are not used: every object is shown, as with pgssub's default. `NONE`
 pushes nothing; `E_DATA`/`E_SIZE` sets are dropped (first 5 logged). Every flush and seek calls
 `bale_sub_pgs_reset`, dropping the epoch's objects, palettes and windows.

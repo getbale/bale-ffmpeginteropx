@@ -247,6 +247,7 @@ public:
         {
             // Drops the epoch's objects, palettes, windows and a partly joined display set; every flush and seek.
             BaleSubPgsExports::Get().reset(subPgsHandle);
+            pgsCompositionPts = AV_NOPTS_VALUE;
         }
 
         if (baleSinkToken && flushBuffers)
@@ -270,6 +271,13 @@ private:
 
     void PushToBaleSink(AVPacket* packet)
     {
+        // Before the pts check: a PGS segment without a time still belongs to its display set.
+        if (subPgsHandle)
+        {
+            PushPgsToBaleSink(packet);
+            return;
+        }
+
         if (packet->pts == AV_NOPTS_VALUE)
         {
             return;
@@ -284,12 +292,6 @@ private:
         if (subDvbHandle)
         {
             PushDvbToBaleSink(packet);
-            return;
-        }
-
-        if (subPgsHandle)
-        {
-            PushPgsToBaleSink(packet);
             return;
         }
 
@@ -429,11 +431,14 @@ private:
         BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
     }
 
-    // Same timing as the avcodec path, which for PGS gets start 0 and end UINT32_MAX from FFmpeg's pgssub: the
-    // event starts at the pts of the packet that completes the display set and stays until the next one, which
-    // may be a clear (no rects). Forced flags are not used: like pgssub's default, every object is shown.
+    // The event starts at the display time of its set, the pts of the packet that began with the presentation
+    // composition segment (0x16), and stays until the next event, which may be a clear (no rects). In Matroska one
+    // packet holds the whole set; in MPEG-TS each segment is a packet, and the END segment's time may lie before
+    // the composition's. Without a composition time the packet's own counts; without either nothing is pushed.
+    // Forced flags are not used: like pgssub's default, every object is shown.
     void PushPgsToBaleSink(AVPacket* packet)
     {
+        if (packet->data && packet->size > 0 && packet->data[0] == 0x16) pgsCompositionPts = packet->pts;
         const auto& api = BaleSubPgsExports::Get();
         BaleSubPgsEvent pgs{};
         auto result = api.decode(subPgsHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &pgs);
@@ -446,8 +451,11 @@ private:
             return;
         }
 
+        int64_t pts = pgsCompositionPts != AV_NOPTS_VALUE ? pgsCompositionPts : packet->pts;
+        pgsCompositionPts = AV_NOPTS_VALUE;
+        if (pts == AV_NOPTS_VALUE) return;
         BaleSubBitmapEvent event{};
-        event.start_ms = ConvertPosition(packet->pts).count() / 10000;
+        event.start_ms = ConvertPosition(pts).count() / 10000;
         event.end_ms = -1;
         event.canvas_w = pgs.canvas_w;
         event.canvas_h = pgs.canvas_h;
@@ -662,6 +670,7 @@ private:
     void* subPgsHandle = nullptr;
     unsigned subDvbErrors = 0;
     unsigned subPgsErrors = 0;
+    int64_t pgsCompositionPts = AV_NOPTS_VALUE; // of the set being joined
     int videoWidth = 0;
     int videoHeight = 0;
     double videoAspectRatio = 0.0;
