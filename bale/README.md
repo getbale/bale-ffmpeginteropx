@@ -1908,6 +1908,18 @@ pushes nothing; `E_DATA`/`E_SIZE` sets are dropped (first 5 logged). Every flush
 Logs `Bale subtitles: PGS stream N decoded by bale_gpu`, or `Bale subtitles: PGS stream N bale_gpu decoder
 unavailable (reason), FFmpeg decodes`. Console untested.
 
+## Undecoded subtitle packets to bale_gpu
+
+`bale_sub_packets=1` (0..1, unset/0 = off) hands every packet of a PGS, DVD or DVB stream that feeds Bale's
+bitmap subtitle sink to `bale_sub_packets_push` (ABI 1 in `bale_gpu.dll`, mirrored in `Source/BaleSubPackets.h`)
+as it is, also packets without a pts, so the app's decoder (HuitzilAV's subtitle crate) decodes and times them.
+No decoder of bale_gpu or FFmpeg runs for such a stream. Each packet carries the stream's setup bytes, its pts and
+duration in microseconds on the media timeline (`INT64_MIN` / 0 if unknown) and the video size; a flush still
+calls `bale_sub_bitmap_flush`. It takes precedence over `bale_sub_pgs_decoder`, `bale_sub_dvd_decoder` and
+`bale_sub_dvb_decoder`, which apply when the exports are missing. Logs `Bale subtitles: stream N packets go to
+bale_gpu undecoded (codec C)` or `... packet route unavailable (reason), decoded here`; a refused push logs its
+HRESULT (first 5). Console untested.
+
 `bale_codecpar=1` (0..1, unset/0 = upstream: nothing is called; 2 is reserved for "use bale_gpu's
 values") is a shadow check of Bale's Rust video parameter parser, `bale_codecpar_video` ABI 1 in
 `bale_gpu.dll` (contract in `Source/bale_codecpar.h`, seam in `Source/BaleCodecPar.h`). At open, after

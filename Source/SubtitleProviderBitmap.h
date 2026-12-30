@@ -5,6 +5,7 @@
 #include "BaleSubDvd.h"
 #include "BaleSubDvb.h"
 #include "BaleSubPgs.h"
+#include "BaleSubPackets.h"
 #include <winrt/FFmpegInteropX.h>
 
 using namespace winrt::Windows::Graphics::Imaging;
@@ -22,10 +23,27 @@ public:
         uint64_t sinkToken = 0,
         int subDvdDecoder = 0,
         int subDvbDecoder = 0,
-        int subPgsDecoder = 0)
+        int subPgsDecoder = 0,
+        int subPackets = 0)
         : SubtitleProvider(reader, avFormatCtx, avCodecCtx, config, index, TimedMetadataKind::ImageSubtitle),
         baleSinkToken(sinkToken)
     {
+        // Bale: in sink mode, PGS, DVD and DVB packets may go to the app undecoded (bale_sub_packets_* ABI 1);
+        // its decoder does the timing. No decoder of bale_gpu or FFmpeg runs for the stream then.
+        uint32_t packetsCodec = avCodecCtx ? BaleSubPacketsExports::CodecFor(avCodecCtx->codec_id) : 0;
+        if (baleSinkToken && subPackets > 0 && packetsCodec)
+        {
+            const auto& api = BaleSubPacketsExports::Get();
+            if (api.Available())
+            {
+                subPacketsCodec = packetsCodec;
+                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: stream %d packets go to bale_gpu undecoded (codec %u)\n", index, packetsCodec);
+                return;
+            }
+            av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: stream %d bale_gpu packet route unavailable (%s), decoded here\n", index,
+                api.unavailableReason);
+        }
+
         // Bale: in sink mode, DVD subtitles may be decoded by bale_gpu (bale_sub_dvd_* ABI 1) instead of
         // avcodec. The codec context stays open: its width/height still size the canvas fallback and
         // the ImageCue path never runs in sink mode.
@@ -271,6 +289,12 @@ private:
 
     void PushToBaleSink(AVPacket* packet)
     {
+        if (subPacketsCodec)
+        {
+            PushPacketToBaleSink(packet);
+            return;
+        }
+
         // Before the pts check: a PGS segment without a time still belongs to its display set.
         if (subPgsHandle)
         {
@@ -429,6 +453,28 @@ private:
         event.count = dvb.rects ? dvb.count : 0;
 
         BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
+    }
+
+    // Hands the packet over as it is, with its time on the media timeline; the app copies it at once.
+    void PushPacketToBaleSink(AVPacket* packet)
+    {
+        BaleSubPacket out{};
+        out.struct_size = sizeof(BaleSubPacket);
+        out.codec = subPacketsCodec;
+        out.data = packet->data;
+        out.size = packet->data && packet->size > 0 ? static_cast<size_t>(packet->size) : 0;
+        bool setup = m_pAvCodecCtx->extradata && m_pAvCodecCtx->extradata_size > 0;
+        out.extradata = setup ? m_pAvCodecCtx->extradata : nullptr;
+        out.extradata_size = setup ? static_cast<size_t>(m_pAvCodecCtx->extradata_size) : 0;
+        out.pts_us = packet->pts != AV_NOPTS_VALUE ? ConvertPosition(packet->pts).count() / 10 : INT64_MIN;
+        out.duration_us = packet->duration > 0 ? ConvertDuration(packet->duration).count() / 10 : 0;
+        out.video_w = videoWidth;
+        out.video_h = videoHeight;
+        auto result = BaleSubPacketsExports::Get().push(baleSinkToken, &out);
+        if (result < 0 && subPacketErrors++ < 5)
+        {
+            av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: packet not taken by bale_gpu (0x%08X)\n", static_cast<unsigned>(result));
+        }
     }
 
     // The event starts at the display time of its set, the pts of the packet that began with the presentation
@@ -670,6 +716,8 @@ private:
     void* subPgsHandle = nullptr;
     unsigned subDvbErrors = 0;
     unsigned subPgsErrors = 0;
+    uint32_t subPacketsCodec = 0;  // BaleSubPacketCodec when packets go to the app undecoded
+    unsigned subPacketErrors = 0;
     int64_t pgsCompositionPts = AV_NOPTS_VALUE; // of the set being joined
     int videoWidth = 0;
     int videoHeight = 0;
