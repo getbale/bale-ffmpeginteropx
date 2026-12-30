@@ -1766,7 +1766,9 @@ numbers, the audio ordinals (`bale_audio_ordinal`) and the subtitle list are the
   AC-3, E-AC-3, DTS, TrueHD, FLAC, Opus, Vorbis, MP3, MP2, ALAC, PCM), subtitle tracks (DVD, DVB, PGS, SRT, ASS,
   WebVTT). At least one video or audio track. Every audio track is read, so switching tracks works as before.
 - Tracks listed but not read (`HUITZIL_PKS_NOT_READ`): subtitle tracks stay subtitle streams that get no packets
-  (the app reopens to show another one); other kinds become data streams. An unread audio track fails the open.
+  (the app reopens to show another one). Audio tracks (sound the source can't describe) stay audio streams without
+  a codec: no decoder opens them, and `bale_audio_ordinal` counts them, as it counts a libavformat stream that
+  doesn't open. Other kinds become data streams.
 - Video needs its parameter sets in the extradata, in the form `packaging` states: `bale_codecpar_video`
   (bale_gpu.dll) derives profile, size and pixel format from them. AV1's extradata is the whole `av1C` record
   as libavformat sets it (marker and version byte 0x81, then the configuration OBUs with the sequence header);
@@ -1818,7 +1820,7 @@ Steps, and the code after them (0 where none is named; stream is -1 outside a tr
 | 2 | `wait_open` failed | `HUITZIL_PKS_*` |
 | 3 | `track` failed | `HUITZIL_PKS_*` |
 | 4 | no read video or audio track, more than 1024 tracks, or a second read video track | number of tracks |
-| 5 | unknown kind, codec, packaging or container, an unread audio track, time base out of range, or no zero (`zero_us` for a file, `landed_us` for HLS) | |
+| 5 | unknown kind, codec, packaging or container, time base out of range, or no zero (`zero_us` for a file, `landed_us` for HLS) | |
 | 6 | extradata missing or not in the stated form | |
 | 7 | no profile, size or pixel format | `bale_codecpar_video`'s result, 0 without bale_gpu.dll |
 | 8 | audio without sample rate or channels | |

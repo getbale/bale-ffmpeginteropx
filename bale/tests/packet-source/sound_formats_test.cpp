@@ -196,6 +196,23 @@ static void TestFileTracks()
     av_packet_free(&packet);
 }
 
+// Sound the source can't describe is listed as unread audio: it keeps the audio ordinals of the later tracks, as a
+// libavformat stream that doesn't open does, and no decoder opens it.
+static void TestUnreadAudio()
+{
+    auto unknown = NotRead(Sound(0));
+    unknown.tb_num = unknown.tb_den = 0;
+    auto named = NotRead(Sound(HUITZIL_PKS_AAC)); // a codec it names is not used
+    OpenedFile opened({ H264(), Sound(HUITZIL_PKS_AC3), unknown, named, Sound(HUITZIL_PKS_EAC3) });
+    REQUIRE(opened.result == 0 && opened.context && opened.context->nb_streams == 5);
+    for (int i = 1; i <= 4; i++) CHECK(opened.Par(i)->codec_type == AVMEDIA_TYPE_AUDIO);
+    CHECK(opened.Par(1)->codec_id == AV_CODEC_ID_AC3 && opened.Par(4)->codec_id == AV_CODEC_ID_EAC3);
+    CHECK(opened.Par(2)->codec_id == AV_CODEC_ID_NONE && opened.Par(3)->codec_id == AV_CODEC_ID_NONE);
+    CHECK(opened.Par(3)->extradata_size == 0 && opened.Par(3)->sample_rate == 0);
+    CHECK(!avcodec_find_decoder(opened.Par(2)->codec_id));
+    CHECK(opened.context->streams[2]->time_base.den == 1000);
+}
+
 static void TestMp4AndHls()
 {
     {
@@ -226,12 +243,12 @@ static void ExpectRefused(int line, std::vector<huitzil_pks_track> tracks, int s
 static void TestRefusedFiles()
 {
     auto pcm = Sound(HUITZIL_PKS_PCM);
-    ExpectRefused(__LINE__, { H264(), NotRead(Sound(HUITZIL_PKS_AAC)) }, PacketSourceContext::TrackValue);
     ExpectRefused(__LINE__, { H264(), Sound(0) }, PacketSourceContext::TrackValue);
     ExpectRefused(__LINE__, { H264(), Track(HUITZIL_PKS_SUBTITLE, 0) }, PacketSourceContext::TrackValue);
     ExpectRefused(__LINE__, { H264(), Track(HUITZIL_PKS_SUBTITLE, HUITZIL_PKS_AAC) }, PacketSourceContext::TrackValue);
     ExpectRefused(__LINE__, { H264(), Track(HUITZIL_PKS_OTHER + 1, 0) }, PacketSourceContext::TrackValue);
     ExpectRefused(__LINE__, { H264(), H264() }, PacketSourceContext::TrackList);
+    ExpectRefused(__LINE__, { NotRead(Sound(0)) }, PacketSourceContext::TrackList);
     ExpectRefused(__LINE__, { NotRead(Track(HUITZIL_PKS_SUBTITLE, HUITZIL_PKS_SRT)), Track(HUITZIL_PKS_SUBTITLE, HUITZIL_PKS_PGS) },
         PacketSourceContext::TrackList);
     ExpectRefused(__LINE__, { H264() }, PacketSourceContext::TrackValue, 4);
@@ -527,6 +544,7 @@ int main()
 {
     av_log_set_callback(Log);
     TestFileTracks();
+    TestUnreadAudio();
     TestMp4AndHls();
     TestRefusedFiles();
     TestSoundFormats();

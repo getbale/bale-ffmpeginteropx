@@ -23,8 +23,9 @@ static_assert(INT64_MIN == AV_NOPTS_VALUE, "huitzil_packet_source.h and FFmpeg s
 // - read tracks: at most one video track (H.264, HEVC, AV1); any number of audio tracks (AAC, AC-3, E-AC-3, DTS, TrueHD,
 //   FLAC, Opus, Vorbis, MP3, MP2, ALAC, PCM); subtitle tracks (DVD, DVB, PGS, SRT, ASS, WebVTT).
 // - tracks the source lists but doesn't read (HUITZIL_PKS_NOT_READ): a subtitle track stays a subtitle stream, so
-//   the subtitle list is the same as libavformat's; it gets no packets. Other kinds become data streams. An unread
-//   audio track refuses the source: the app counts and switches audio tracks, and every one of them must play.
+//   the subtitle list is the same as libavformat's; it gets no packets. An audio track (sound the source can't
+//   describe) stays an audio stream without a codec: no decoder opens it, but the app's audio ordinals count it,
+//   as they count a libavformat stream that doesn't open. Other kinds become data streams.
 //
 // The context has no demuxer behind it (pb and priv_data are null): free it with avformat_free_context, never with
 // avformat_close_input. It owns copies of everything; it doesn't refer to the source after Build.
@@ -43,7 +44,7 @@ public:
         WaitOpen = 2,     // wait_open (code: HUITZIL_PKS_*)
         TrackCall = 3,    // track (code: HUITZIL_PKS_*)
         TrackList = 4,    // no read video or audio track, too many tracks, or a second read video track (code: how many tracks)
-        TrackValue = 5,   // unknown kind, codec, packaging or container, an unread audio track, or a value out of range
+        TrackValue = 5,   // unknown kind, codec, packaging or container, or a value out of range
         Extradata = 6,    // missing, or not in the form the packaging states
         VideoValues = 7,  // no profile, size or pixel format (code: bale_codecpar_video's result, 0 without it)
         AudioValues = 8,  // no sample rate or channels, or a sample size above 64 bits
@@ -133,7 +134,6 @@ private:
             if (result != HUITZIL_PKS_OK) return Fail(failure, TrackCall, result, ErrorFor(result));
             if (track.kind < HUITZIL_PKS_VIDEO || track.kind > HUITZIL_PKS_OTHER) return Fail(failure, TrackValue);
             bool isRead = IsRead(track);
-            if (!isRead && track.kind == HUITZIL_PKS_AUDIO) return Fail(failure, TrackValue);
             if (isRead && track.kind == HUITZIL_PKS_VIDEO && ++readVideo > 1) return Fail(failure, TrackList, ClampToInt(info.track_count));
             if (isRead && (track.kind == HUITZIL_PKS_VIDEO || track.kind == HUITZIL_PKS_AUDIO)) read++;
             int error = AddStream(track, videoParams, context, failure);
@@ -172,8 +172,9 @@ private:
     static int AddStream(const huitzil_pks_track& track, VideoParams videoParams, AVFormatContext* context, Failure& failure)
     {
         AVMediaType type = MediaType(track);
-        AVCodecID codecId = CodecId(track, type);
         bool played = IsRead(track) && type != AVMEDIA_TYPE_DATA;
+        // An unread audio track gets no decoder, whatever codec it names.
+        AVCodecID codecId = played || type != AVMEDIA_TYPE_AUDIO ? CodecId(track, type) : AV_CODEC_ID_NONE;
         if (played && codecId == AV_CODEC_ID_NONE) return Fail(failure, TrackValue);
         if (played && (track.tb_num == 0 || track.tb_den == 0 || track.tb_num > INT_MAX || track.tb_den > INT_MAX))
         {
@@ -190,7 +191,7 @@ private:
         }
         stream->codecpar->codec_type = type;
         stream->codecpar->codec_id = codecId;
-        if (type == AVMEDIA_TYPE_DATA) return 0;
+        if (type == AVMEDIA_TYPE_DATA || (!played && type == AVMEDIA_TYPE_AUDIO)) return 0;
         // An unread subtitle track is only listed: whatever its extradata, it doesn't refuse the source.
         if (track.extradata_size > 0 && !track.extradata) return played ? Fail(failure, Extradata) : 0;
         int error = BaleStreamParams::SetExtradata(stream->codecpar, track.extradata, track.extradata_size);
