@@ -4,6 +4,7 @@
 #include "BaleSubtitleSink.h"
 #include "BaleSubDvd.h"
 #include "BaleSubDvb.h"
+#include "BaleSubPgs.h"
 #include <winrt/FFmpegInteropX.h>
 
 using namespace winrt::Windows::Graphics::Imaging;
@@ -20,7 +21,8 @@ public:
         int index,
         uint64_t sinkToken = 0,
         int subDvdDecoder = 0,
-        int subDvbDecoder = 0)
+        int subDvbDecoder = 0,
+        int subPgsDecoder = 0)
         : SubtitleProvider(reader, avFormatCtx, avCodecCtx, config, index, TimedMetadataKind::ImageSubtitle),
         baleSinkToken(sinkToken)
     {
@@ -74,6 +76,30 @@ public:
                 av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVB stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
             }
         }
+
+        // Bale: the same for PGS subtitles (bale_sub_pgs_* ABI 1). PGS has no setup bytes; the canvas comes
+        // from each display set's composition.
+        if (baleSinkToken && subPgsDecoder > 0 && avCodecCtx && avCodecCtx->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE)
+        {
+            const auto& api = BaleSubPgsExports::Get();
+            const char* reason = api.unavailableReason;
+            if (api.Available())
+            {
+                subPgsHandle = api.create();
+                if (!subPgsHandle)
+                {
+                    reason = "create failed";
+                }
+            }
+            if (subPgsHandle)
+            {
+                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: PGS stream %d decoded by bale_gpu\n", index);
+            }
+            else
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: PGS stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
+            }
+        }
     }
 
     virtual ~SubtitleProviderBitmap()
@@ -87,6 +113,11 @@ public:
         {
             BaleSubDvbExports::Get().destroy(subDvbHandle);
             subDvbHandle = nullptr;
+        }
+        if (subPgsHandle)
+        {
+            BaleSubPgsExports::Get().destroy(subPgsHandle);
+            subPgsHandle = nullptr;
         }
     }
 
@@ -212,6 +243,12 @@ public:
             BaleSubDvbExports::Get().reset(subDvbHandle);
         }
 
+        if (subPgsHandle)
+        {
+            // Drops the epoch's objects, palettes, windows and a partly joined display set; every flush and seek.
+            BaleSubPgsExports::Get().reset(subPgsHandle);
+        }
+
         if (baleSinkToken && flushBuffers)
         {
             BaleSubtitleSinkExports::Get().flush(baleSinkToken);
@@ -247,6 +284,12 @@ private:
         if (subDvbHandle)
         {
             PushDvbToBaleSink(packet);
+            return;
+        }
+
+        if (subPgsHandle)
+        {
+            PushPgsToBaleSink(packet);
             return;
         }
 
@@ -382,6 +425,36 @@ private:
         event.video_h = videoHeight;
         event.rects = dvb.count > 0 ? dvb.rects : nullptr;
         event.count = dvb.rects ? dvb.count : 0;
+
+        BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
+    }
+
+    // Same timing as the avcodec path, which for PGS gets start 0 and end UINT32_MAX from FFmpeg's pgssub: the
+    // event starts at the pts of the packet that completes the display set and stays until the next one, which
+    // may be a clear (no rects). Forced flags are not used: like pgssub's default, every object is shown.
+    void PushPgsToBaleSink(AVPacket* packet)
+    {
+        const auto& api = BaleSubPgsExports::Get();
+        BaleSubPgsEvent pgs{};
+        auto result = api.decode(subPgsHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &pgs);
+        if (result != BALE_SUB_PGS_EVENT)
+        {
+            if (result < 0 && subPgsErrors++ < 5)
+            {
+                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: PGS packet dropped by bale_gpu (%d)\n", result);
+            }
+            return;
+        }
+
+        BaleSubBitmapEvent event{};
+        event.start_ms = ConvertPosition(packet->pts).count() / 10000;
+        event.end_ms = -1;
+        event.canvas_w = pgs.canvas_w;
+        event.canvas_h = pgs.canvas_h;
+        event.video_w = videoWidth;
+        event.video_h = videoHeight;
+        event.rects = pgs.count > 0 ? pgs.rects : nullptr;
+        event.count = pgs.rects ? pgs.count : 0;
 
         BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
     }
@@ -586,7 +659,9 @@ private:
     void* subDvdHandle = nullptr;
     unsigned subDvdErrors = 0;
     void* subDvbHandle = nullptr;
+    void* subPgsHandle = nullptr;
     unsigned subDvbErrors = 0;
+    unsigned subPgsErrors = 0;
     int videoWidth = 0;
     int videoHeight = 0;
     double videoAspectRatio = 0.0;

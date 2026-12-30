@@ -1138,7 +1138,7 @@ namespace winrt::FFmpegInteropX::implementation
                                     av_log(nullptr, AV_LOG_WARNING, "Bale subtitle sink: bale_gpu.dll has no bitmap ABI 1; stream %d stays a cue track.\n", index);
                                 }
                             }
-                            avSubsStream = std::shared_ptr<SubtitleProvider>(new SubtitleProviderBitmap(m_pReader, avFormatCtx, avSubsCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, sinkToken, baleSubDvdDecoder, baleSubDvbDecoder));
+                            avSubsStream = std::shared_ptr<SubtitleProvider>(new SubtitleProviderBitmap(m_pReader, avFormatCtx, avSubsCodecCtx, config.as<winrt::FFmpegInteropX::MediaSourceConfig>(), index, sinkToken, baleSubDvdDecoder, baleSubDvbDecoder, baleSubPgsDecoder));
                         }
                         else
                         {
@@ -3252,6 +3252,7 @@ namespace winrt::FFmpegInteropX::implementation
         else if (key == "bale_pcm_decoder") { target = &balePcmDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvd_decoder") { target = &baleSubDvdDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_sub_dvb_decoder") { target = &baleSubDvbDecoder; minimum = 0; maximum = 1; }
+        else if (key == "bale_sub_pgs_decoder") { target = &baleSubPgsDecoder; minimum = 0; maximum = 1; }
         else if (key == "bale_codecpar") { target = &baleCodecPar; minimum = 0; maximum = 1; }
         else if (key == "bale_demux") { target = &baleDemux; minimum = 0; maximum = 2; }
         else if (key == "bale_demux_formats") { target = &baleDemuxFormats; minimum = 1; maximum = 15; }

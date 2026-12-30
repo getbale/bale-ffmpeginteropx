@@ -1885,6 +1885,22 @@ standard-following differences listed in the header (default CLUT instead of a g
 reduced CLUT entry applied, non-modifying-colour pixels keep x advancing, canvas always the display
 definition or 720x576). Console untested.
 
+## PGS subtitle decoder in bale_gpu
+
+`bale_sub_pgs_decoder=1` (0..1, unset/0 = FFmpeg's `pgssub` decoder, as upstream) decodes PGS (Blu-ray)
+subtitles inside films (`AV_CODEC_ID_HDMV_PGS_SUBTITLE`, Matroska and MPEG-TS segments without the `.sup`
+header) with `bale_sub_pgs_*` ABI 1 in Bale's `bale_gpu.dll` (Bale's own Rust decoder; contract in
+`Source/bale_sub_pgs.h`, loader in `Source/BaleSubPgs.h`). Like the DVD and DVB keys it applies only to the
+stream that feeds Bale's bitmap subtitle sink; the ImageCue path stays on avcodec. Each packet goes to
+`bale_sub_pgs_decode`; an event is pushed with the avcodec path's timing for PGS: start = the pts of the packet
+that completes the display set, open-ended until the next event, which may be a clear (no rects). The canvas is
+the set's composition size. Forced flags are not used: every object is shown, as with pgssub's default. `NONE`
+pushes nothing; `E_DATA`/`E_SIZE` sets are dropped (first 5 logged). Every flush and seek calls
+`bale_sub_pgs_reset`, dropping the epoch's objects, palettes and windows.
+
+Logs `Bale subtitles: PGS stream N decoded by bale_gpu`, or `Bale subtitles: PGS stream N bale_gpu decoder
+unavailable (reason), FFmpeg decodes`. Console untested.
+
 `bale_codecpar=1` (0..1, unset/0 = upstream: nothing is called; 2 is reserved for "use bale_gpu's
 values") is a shadow check of Bale's Rust video parameter parser, `bale_codecpar_video` ABI 1 in
 `bale_gpu.dll` (contract in `Source/bale_codecpar.h`, seam in `Source/BaleCodecPar.h`). At open, after
