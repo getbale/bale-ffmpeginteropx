@@ -14,7 +14,7 @@ enum {
     HUITZIL_PKS_OK=0, HUITZIL_PKS_END=1, HUITZIL_PKS_END_EMPTY=2, HUITZIL_PKS_E_ARG=-1,
     HUITZIL_PKS_E_UNSUPPORTED=-2, HUITZIL_PKS_E_DATA=-3, HUITZIL_PKS_E_NETWORK=-4, HUITZIL_PKS_E_LIST_STALLED=-5,
     HUITZIL_PKS_E_NOT_LISTED=-6, HUITZIL_PKS_E_CANCELLED=-7, HUITZIL_PKS_E_NOMEM=-8, HUITZIL_PKS_E_INTERNAL=-9,
-    HUITZIL_PKS_E_INTERRUPTED=-10
+    HUITZIL_PKS_E_INTERRUPTED=-10, HUITZIL_PKS_E_BEHIND_WINDOW=-11, HUITZIL_PKS_E_NOT_CONTINUATION=-12
 };
 enum { HUITZIL_PKS_LIST=1, HUITZIL_PKS_INIT, HUITZIL_PKS_MEDIA };                       /* request kinds */
 enum { HUITZIL_PKS_WORKING=1, HUITZIL_PKS_WAITING_FOR_LIST, HUITZIL_PKS_QUEUE_FULL, HUITZIL_PKS_FINISHED };
@@ -27,6 +27,11 @@ enum { HUITZIL_PKS_WORKING=1, HUITZIL_PKS_WAITING_FOR_LIST, HUITZIL_PKS_QUEUE_FU
  * open borrows the request and its UTF-8 URI for this call only.
  * The range uses bytes. Offset 0 and length UINT64_MAX select the whole resource.
  * Only media requests have a sequence number.
+ * HUITZIL_PKS_SEPARATE_AUDIO allows sound in another playlist. Otherwise
+ * such masters are refused. Both lists may have open requests at once.
+ * Allow one init and one media segment per list, or one media segment
+ * and one prepared segment per list. Opening and seeking can start the
+ * sound segment before the picture arrives.
  *
  * Set the stream and return 0 once the request is sent. For lists, wait for
  * redirects first. final_uri returns NULL or a UTF-8 string valid until close.
@@ -42,7 +47,8 @@ enum { HUITZIL_PKS_WORKING=1, HUITZIL_PKS_WAITING_FOR_LIST, HUITZIL_PKS_QUEUE_FU
  * close must still work. Cancellation leaves the interrupt set.
  */
 typedef struct huitzil_pks_request { uint32_t struct_size, kind; const char *uri; uint64_t offset, len, sequence;
-    uint64_t reserved[2];
+    uint32_t list, reserved32; /* 0 master or picture, 1 sound */
+    uint64_t reserved[1];
 } huitzil_pks_request;
 
 typedef struct huitzil_pks_net {                /* supplied by the app */
@@ -56,12 +62,20 @@ typedef struct huitzil_pks_net {                /* supplied by the app */
     uint64_t reserved[2];
 } huitzil_pks_net;
 
+enum { HUITZIL_PKS_LIVE=1, HUITZIL_PKS_SEPARATE_AUDIO=2 };
 typedef struct huitzil_pks_config {
     uint32_t struct_size, list_wait_ms;                 /* 0 = 60,000 */
-    int64_t  start_us;                                  /* from the start of the list, 0 = the beginning */
+    int64_t  start_us;                                  /* from first segment at open, 0 = beginning or live join */
     uint64_t tolerance_us, queue_bytes;                 /* queue_bytes 0 = 16 MiB, may exceed by one allocation */
-    uint64_t reserved[2];
+    uint64_t flags, reserved[1]; /* unknown flags give HUITZIL_PKS_E_ARG */
 } huitzil_pks_config;
+
+enum { HUITZIL_PKS_ENDED=1, HUITZIL_PKS_ROLLING=2 };
+typedef struct huitzil_pks_window {
+    uint32_t struct_size, flags;
+    int64_t oldest_us, newest_us, live_us; /* packet clock, estimated end, recommended join point */
+    uint64_t reserved[2];
+} huitzil_pks_window;
 
 typedef struct huitzil_pks_info {
     uint32_t struct_size, track_count, container, reserved32;
@@ -76,7 +90,7 @@ typedef struct huitzil_pks_state {                              /* short lock on
 } huitzil_pks_state;
 
 enum {
-    HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AAC=16,
+    HUITZIL_PKS_VIDEO=1, HUITZIL_PKS_AUDIO=2, HUITZIL_PKS_H264=1, HUITZIL_PKS_HEVC=2, HUITZIL_PKS_AV1=3, HUITZIL_PKS_AAC=16,
     HUITZIL_PKS_AC3=17, HUITZIL_PKS_EAC3=18, HUITZIL_PKS_DTS=19, HUITZIL_PKS_TRUEHD=20, HUITZIL_PKS_FLAC=21,
     HUITZIL_PKS_OPUS=22, HUITZIL_PKS_VORBIS=23, HUITZIL_PKS_MP3=24, HUITZIL_PKS_MP2=25, HUITZIL_PKS_ALAC=26,
     HUITZIL_PKS_PCM=27, HUITZIL_PKS_DVD_SUB=48, HUITZIL_PKS_DVB_SUB=49, HUITZIL_PKS_PGS=50,
@@ -100,7 +114,7 @@ enum {
     HUITZIL_PKS_LIGHT=512, HUITZIL_PKS_SAMPLE_RATE=1024, HUITZIL_PKS_CHANNELS=2048, HUITZIL_PKS_BITS=4096
 };
 
-/* Video uses a 1, 2 or 4 byte length prefix or Annex B (8).
+/* Video uses HUITZIL_PKS_NONE (AV1), a 1, 2 or 4 byte length prefix or Annex B (8).
  * HUITZIL_PKS_ADTS means every AAC packet includes its ADTS header.
  * For ADTS, extradata is NULL and extradata_size is zero. Other audio uses HUITZIL_PKS_NONE.
  * File extradata is STREAMINFO (34 bytes) for FLAC, a complete alac box for ALAC,
@@ -122,7 +136,7 @@ typedef struct huitzil_pks_track {
     uint32_t max_cll, max_fall; /* cd/m2 */
     const uint8_t *dolby_vision; /* raw container record */
     uint64_t dolby_vision_size;
-    uint32_t sample_rate, channels; /* for explicit HE-AAC the output rate */
+    uint32_t sample_rate, channels; /* for HE-AAC the output rate */
     uint32_t bits_per_sample, pcm, flags, reserved32; /* bits: lossless sound only, 0 = lossy or not known */
     uint64_t reserved[2];
 } huitzil_pks_track;
@@ -143,10 +157,20 @@ typedef struct huitzil_pks_packet {
  *
  * Rust file_source returns one reference. wait_open does the work on the
  * calling thread. File order includes NOT_READ tracks (codec zero if unknown).
+ * Sound the library can't describe becomes an OTHER track that isn't read, so
+ * check the kind of the sound track you want. If no sound is left, opening
+ * returns HUITZIL_PKS_E_UNSUPPORTED.
  * zero_us is the first picture or audible sample, unknown for HLS.
+ * If the index and the header say enough, wait_open doesn't wait for the place
+ * it starts from. landed_us then comes from the index, and connection errors
+ * there come from read. If the index of a file is wrong, the packets begin at
+ * another keyframe close by.
+ * If the index of an MKV has yet to arrive, wait_open doesn't wait for it
+ * either. landed_us and list_position_us are then unknown, and a thread looks
+ * up the place meanwhile. The first video packet is the keyframe it starts at.
  * list_position_us is landed_us minus zero_us for files. File seeks ignore
  * tolerance and go back to a video keyframe. Interrupt also stops a file seek.
- * Files have no worker or queue. create is HLS only, unsupported without hls.
+ * Files have no queue, and no other worker than this. create is HLS only, unsupported without hls.
  *
  * Threads
  *
@@ -159,16 +183,30 @@ typedef struct huitzil_pks_packet {
  *
  * create copies the inputs and returns one reference. If it fails, the worker
  * never calls released. Repeated calls to wait_open return the same result.
- * Until opening succeeds, track, read and seek return HUITZIL_PKS_E_ARG.
+ * Until opening succeeds, window, track, read and seek return HUITZIL_PKS_E_ARG.
  * Seek targets use packet clock microseconds. A seek may land early within
  * the requested tolerance. HUITZIL_PKS_E_NOT_LISTED preserves playback. Other seek
  * errors persist until a successful seek.
+ *
+ * Live lists
+ *
+ * HUITZIL_PKS_LIVE allows segments to leave the list. With start_us zero,
+ * join a rolling list at EXT-X-START or three target durations from the end.
+ * list_position_us still counts from the first segment listed at open.
+ * window gives the listed interval on the packet clock. After
+ * HUITZIL_PKS_E_BEHIND_WINDOW seek to oldest_us or live_us. Earlier targets
+ * land at the first playable place. Reopen on HUITZIL_PKS_E_NOT_CONTINUATION
+ * (restart or track change). Without LIVE these errors give E_UNSUPPORTED.
+ *
+ * While the queue is full or playback is behind, LIVE refreshes an unfinished
+ * list once per target duration (250 ms to 5 s). Failed refreshes leave the
+ * queue and status alone, except for a restart.
  *
  * Errors
  *
  * open and read on the network return -1 on interruption or a lower value
  * on failure. A request that returns -1 without an interrupt also fails.
- * Network failure stops loading until a seek. net_error holds the host code.
+ * Outside idle refreshes, network failure stops loading until a seek. net_error holds the host code.
  *
  * state.status is zero while loading. It shows the final status immediately.
  * read delivers queued packets before returning that status. HUITZIL_PKS_E_DATA may
@@ -178,7 +216,7 @@ typedef struct huitzil_pks_packet {
  * Closing
  *
  * cancel discards queued packets and wakes all waiters. From then on,
- * wait_open, track, read and seek return HUITZIL_PKS_E_CANCELLED.
+ * wait_open, window, track, read and seek return HUITZIL_PKS_E_CANCELLED.
  * The last release cancels automatically. Neither call joins the worker.
  * Keep ctx alive through released. The worker calls it exactly once after
  * closing every stream. It is the last callback.
@@ -203,6 +241,10 @@ typedef struct huitzil_pks_api {
     void (*release)(huitzil_pks_source *);
     void (*free_packet)(void *token);
     uint64_t reserved[2];
+    /* Version 2 keeps the old prefix. Check struct_size >= sizeof(huitzil_pks_api)
+     * before using window. Any thread, short lock only, no requests.
+     * All HLS streams support it. Files return HUITZIL_PKS_E_UNSUPPORTED. */
+    int32_t (*window)(huitzil_pks_source *, huitzil_pks_window *);
 } huitzil_pks_api;
 
 /* Static table, NULL unless version is 2. */

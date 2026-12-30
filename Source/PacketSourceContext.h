@@ -20,7 +20,7 @@ static_assert(INT64_MIN == AV_NOPTS_VALUE, "huitzil_packet_source.h and FFmpeg s
 // Builds an AVFormatContext from the tracks of an open packet source (huitzil_packet_source.h, interface version 2),
 // for PacketSourceReader.h to play from. One stream per track, in the source's order, so stream indices are the
 // tracks' numbers in the file:
-// - read tracks: at most one video track (H.264, HEVC); any number of audio tracks (AAC, AC-3, E-AC-3, DTS, TrueHD,
+// - read tracks: at most one video track (H.264, HEVC, AV1); any number of audio tracks (AAC, AC-3, E-AC-3, DTS, TrueHD,
 //   FLAC, Opus, Vorbis, MP3, MP2, ALAC, PCM); subtitle tracks (DVD, DVB, PGS, SRT, ASS, WebVTT).
 // - tracks the source lists but doesn't read (HUITZIL_PKS_NOT_READ): a subtitle track stays a subtitle stream, so
 //   the subtitle list is the same as libavformat's; it gets no packets. Other kinds become data streams. An unread
@@ -224,6 +224,7 @@ private:
         {
         case HUITZIL_PKS_H264: codecId = AV_CODEC_ID_H264; codecType = AVMEDIA_TYPE_VIDEO; break;
         case HUITZIL_PKS_HEVC: codecId = AV_CODEC_ID_HEVC; codecType = AVMEDIA_TYPE_VIDEO; break;
+        case HUITZIL_PKS_AV1: codecId = AV_CODEC_ID_AV1; codecType = AVMEDIA_TYPE_VIDEO; break;
         case HUITZIL_PKS_AAC: codecId = AV_CODEC_ID_AAC; break;
         case HUITZIL_PKS_AC3: codecId = AV_CODEC_ID_AC3; break;
         case HUITZIL_PKS_EAC3: codecId = AV_CODEC_ID_EAC3; break;
@@ -276,11 +277,10 @@ private:
 
     static int FillVideo(const huitzil_pks_track& track, VideoParams videoParams, AVStream* stream, Failure& failure)
     {
-        if (track.packaging != HUITZIL_PKS_LENGTH_1 && track.packaging != HUITZIL_PKS_LENGTH_2 && track.packaging != HUITZIL_PKS_LENGTH_4 &&
-            track.packaging != HUITZIL_PKS_ANNEX_B)
-        {
-            return Fail(failure, TrackValue);
-        }
+        // AV1 packets are low-overhead OBUs as the container stores them; H.264 and HEVC state their framing.
+        bool framed = track.packaging == HUITZIL_PKS_LENGTH_1 || track.packaging == HUITZIL_PKS_LENGTH_2 ||
+            track.packaging == HUITZIL_PKS_LENGTH_4 || track.packaging == HUITZIL_PKS_ANNEX_B;
+        if (track.codec == HUITZIL_PKS_AV1 ? track.packaging != HUITZIL_PKS_NONE : !framed) return Fail(failure, TrackValue);
         AVCodecParameters* par = stream->codecpar;
         if (!ExtradataMatches(track)) return Fail(failure, Extradata);
         if (!videoParams) return Fail(failure, VideoValues);
@@ -303,6 +303,9 @@ private:
     {
         const uint8_t* data = track.extradata;
         uint64_t size = track.extradata_size;
+        // AV1: the whole av1C record (marker and version 1, then three bytes, then the configuration OBUs), as
+        // libavformat sets it; rav1g and dav1d read the sequence header from it, bale_codecpar_video too.
+        if (track.codec == HUITZIL_PKS_AV1) return size > 4 && data[0] == 0x81;
         if (track.packaging == HUITZIL_PKS_ANNEX_B)
         {
             return size >= 8 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || (data[2] == 0 && data[3] == 1));
@@ -318,7 +321,7 @@ private:
         const uint32_t valid = track.valid;
         BaleContainerVideo container{};
         container.struct_size = sizeof(BaleContainerVideo);
-        container.codec = track.codec == HUITZIL_PKS_HEVC ? BALE_CODEC_HEVC : BALE_CODEC_H264;
+        container.codec = track.codec == HUITZIL_PKS_HEVC ? BALE_CODEC_HEVC : track.codec == HUITZIL_PKS_AV1 ? BALE_CODEC_AV1 : BALE_CODEC_H264;
         if (valid & HUITZIL_PKS_WIDTH) container.width = track.width;
         if (valid & HUITZIL_PKS_HEIGHT) container.height = track.height;
         if (valid & HUITZIL_PKS_SAR)

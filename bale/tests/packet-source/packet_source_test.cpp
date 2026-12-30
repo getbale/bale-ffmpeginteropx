@@ -68,6 +68,8 @@ static void ResetParser(int32_t profile, uint8_t bitDepth)
 
 static const uint8_t annexB[] = { 0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 1, 0x68 };
 static const uint8_t avcC[] = { 1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68 };
+// av1C: marker and version 1, Main profile level 4.0, 8-bit 4:2:0, then a sequence header OBU (with a size).
+static const uint8_t av1C[] = { 0x81, 0x08, 0x0c, 0x00, 0x0a, 0x0b, 0x00, 0x00, 0x00, 0x24, 0xc4, 0xff, 0xdf, 0x00, 0x68, 0x02 };
 static const uint8_t hvcC[23] = { 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0, 0xfc, 0xfd, 0xfa, 0xfa, 0, 0, 0, 3, 0 };
 static const uint8_t aacLc[] = { 0x11, 0x90 };
 
@@ -218,6 +220,19 @@ static void TestStartTimeRounding()
     Opened opened({ video }, 10000300);
     REQUIRE(opened.context);
     CHECK(opened.context->start_time == 10000300);
+}
+
+static void TestAv1Context()
+{
+    ResetParser(BALE_PROFILE_AV1_MAIN, 10);
+    Opened opened({ Video(HUITZIL_PKS_AV1, HUITZIL_PKS_NONE, av1C, sizeof(av1C)) });
+    REQUIRE(opened.context);
+    AVCodecParameters* par = opened.Par(0);
+    CHECK(par->codec_type == AVMEDIA_TYPE_VIDEO && par->codec_id == AV_CODEC_ID_AV1);
+    // The whole record, as libavformat sets it: rav1g strips its four bytes by the marker bit.
+    CHECK(par->extradata_size == sizeof(av1C) && memcmp(par->extradata, av1C, sizeof(av1C)) == 0);
+    CHECK(seenContainer.codec == BALE_CODEC_AV1 && seenExtradata.size() == sizeof(av1C) && !seenFirstFrame);
+    CHECK(par->format == AV_PIX_FMT_YUV420P10 && par->profile == BALE_PROFILE_AV1_MAIN && par->width == 1920);
 }
 
 static void TestLengthPrefixedContext()
@@ -373,6 +388,12 @@ static void TestRefusedTracks()
     refuse(__LINE__, { Video(HUITZIL_PKS_H264, HUITZIL_PKS_LENGTH_2, avcC, sizeof(avcC)) }, PacketSourceContext::Extradata);
     refuse(__LINE__, { Video(HUITZIL_PKS_HEVC, HUITZIL_PKS_LENGTH_4, hvcC, sizeof(hvcC) - 1) }, PacketSourceContext::Extradata);
     refuse(__LINE__, { Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_NONE) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_AV1, HUITZIL_PKS_ANNEX_B, av1C, sizeof(av1C)) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { Video(HUITZIL_PKS_AV1, HUITZIL_PKS_LENGTH_4, av1C, sizeof(av1C)) }, PacketSourceContext::TrackValue);
+    refuse(__LINE__, { Video(HUITZIL_PKS_AV1, HUITZIL_PKS_NONE, nullptr, 0) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_AV1, HUITZIL_PKS_NONE, av1C, 4) }, PacketSourceContext::Extradata);
+    refuse(__LINE__, { Video(HUITZIL_PKS_AV1, HUITZIL_PKS_NONE, av1C + 4, sizeof(av1C) - 4) }, PacketSourceContext::Extradata); // bare OBUs
+    refuse(__LINE__, { Video(HUITZIL_PKS_AV1, HUITZIL_PKS_NONE, avcC, sizeof(avcC)) }, PacketSourceContext::Extradata);
     refuse(__LINE__, { Audio(HUITZIL_PKS_AAC, HUITZIL_PKS_ADTS, aacLc, sizeof(aacLc)) }, PacketSourceContext::Extradata);
 
     refuse(__LINE__, { changed(aac, [](huitzil_pks_track& t) { t.valid = HUITZIL_PKS_CHANNELS; }) }, PacketSourceContext::AudioValues);
@@ -404,8 +425,18 @@ static void TestFailingOpenSteps()
 
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), nullptr);
     huitzil_pks_api table = api;
-    table.struct_size--;
+    table.struct_size = offsetof(huitzil_pks_api, window) - 1;
     ExpectFailure(__LINE__, source, PacketSourceContext::Api, AVERROR(EINVAL), &table);
+    {
+        // A library from before window was added still opens.
+        table.struct_size = offsetof(huitzil_pks_api, window);
+        std::shared_ptr<PacketSourceReader> reader;
+        AVFormatContext* context = nullptr;
+        CHECK(PacketSourceReader::Open(&table, &source, FakeVideoParams, reader, &context) == 0 && reader && context);
+        if (reader) reader->Close();
+        avformat_free_context(context);
+        CHECK(source.references == 1);
+    }
     for (uint32_t version : { 1u, 3u })
     {
         table = api;
@@ -673,6 +704,7 @@ int main()
     TestAnnexBContext();
     TestStartTimeRounding();
     TestLengthPrefixedContext();
+    TestAv1Context();
     TestHdrContext();
     TestAudioContexts();
     TestRefusedTracks();

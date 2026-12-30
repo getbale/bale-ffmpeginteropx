@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -207,7 +208,7 @@ private:
 
     static bool IsUsable(const huitzil_pks_api* api)
     {
-        return api && api->struct_size >= sizeof(huitzil_pks_api) && api->version == 2 && api->wait_open && api->track && api->read &&
+        return api && api->struct_size >= offsetof(huitzil_pks_api, window) && api->version == 2 && api->wait_open && api->track && api->read &&
             api->seek && api->interrupt_read && api->cancel && api->retain && api->release && api->free_packet;
     }
 

@@ -1761,13 +1761,16 @@ Ownership:
 Tracks: one stream per track, in the source's order. A file source lists every track of the file, so the stream
 numbers, the audio ordinals (`bale_audio_ordinal`) and the subtitle list are the same as with libavformat.
 
-- Read tracks: at most one video track (H.264 or HEVC, Annex B or length-prefixed), any number of audio tracks (AAC,
+- Read tracks: at most one video track (H.264 or HEVC, Annex B or length-prefixed; AV1 as OBUs, packaging
+  `HUITZIL_PKS_NONE`), any number of audio tracks (AAC,
   AC-3, E-AC-3, DTS, TrueHD, FLAC, Opus, Vorbis, MP3, MP2, ALAC, PCM), subtitle tracks (DVD, DVB, PGS, SRT, ASS,
   WebVTT). At least one video or audio track. Every audio track is read, so switching tracks works as before.
 - Tracks listed but not read (`HUITZIL_PKS_NOT_READ`): subtitle tracks stay subtitle streams that get no packets
   (the app reopens to show another one); other kinds become data streams. An unread audio track fails the open.
 - Video needs its parameter sets in the extradata, in the form `packaging` states: `bale_codecpar_video`
-  (bale_gpu.dll) derives profile, size and pixel format from them. AAC needs a config, or ADTS packets and no
+  (bale_gpu.dll) derives profile, size and pixel format from them. AV1's extradata is the whole `av1C` record
+  as libavformat sets it (marker and version byte 0x81, then the configuration OBUs with the sequence header);
+  rav1g, dav1d and the system decoder read it unchanged. AAC needs a config, or ADTS packets and no
   extradata. FLAC, ALAC, Opus and Vorbis need theirs (STREAMINFO, the alac box, OpusHead, the Vorbis headers). PCM
   needs its sample size (8, 16, 24, 32; 32 or 64 for float).
 - Channels: the count only; FFmpeg's default layout for it until a decoder states its own.
@@ -1811,7 +1814,7 @@ Steps, and the code after them (0 where none is named; stream is -1 outside a tr
 
 | step | meaning | code |
 |---|---|---|
-| 1 | null, too small or incomplete table, not version 2, or no object | |
+| 1 | null, too small or incomplete table, not version 2, or no object (a table without the later `window` function is accepted) | |
 | 2 | `wait_open` failed | `HUITZIL_PKS_*` |
 | 3 | `track` failed | `HUITZIL_PKS_*` |
 | 4 | no read video or audio track, more than 1024 tracks, or a second read video track | number of tracks |
