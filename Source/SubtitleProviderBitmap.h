@@ -2,9 +2,6 @@
 
 #include "SubtitleProvider.h"
 #include "BaleSubtitleSink.h"
-#include "BaleSubDvd.h"
-#include "BaleSubDvb.h"
-#include "BaleSubPgs.h"
 #include "BaleSubPackets.h"
 #include <winrt/FFmpegInteropX.h>
 
@@ -21,9 +18,6 @@ public:
         MediaSourceConfig const& config,
         int index,
         uint64_t sinkToken = 0,
-        int subDvdDecoder = 0,
-        int subDvbDecoder = 0,
-        int subPgsDecoder = 0,
         int subPackets = 0)
         : SubtitleProvider(reader, avFormatCtx, avCodecCtx, config, index, TimedMetadataKind::ImageSubtitle),
         baleSinkToken(sinkToken)
@@ -43,100 +37,10 @@ public:
             av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: stream %d bale_gpu packet route unavailable (%s), decoded here\n", index,
                 api.unavailableReason);
         }
-
-        // Bale: in sink mode, DVD subtitles may be decoded by bale_gpu (bale_sub_dvd_* ABI 1) instead of
-        // avcodec. The codec context stays open: its width/height still size the canvas fallback and
-        // the ImageCue path never runs in sink mode.
-        if (baleSinkToken && subDvdDecoder > 0 && avCodecCtx && avCodecCtx->codec_id == AV_CODEC_ID_DVD_SUBTITLE)
-        {
-            const auto& api = BaleSubDvdExports::Get();
-            const char* reason = api.unavailableReason;
-            if (api.Available())
-            {
-                auto extradataSize = avCodecCtx->extradata && avCodecCtx->extradata_size > 0 ? static_cast<size_t>(avCodecCtx->extradata_size) : 0;
-                subDvdHandle = api.create(extradataSize ? avCodecCtx->extradata : nullptr, extradataSize, avCodecCtx->width, avCodecCtx->height);
-                if (!subDvdHandle)
-                {
-                    reason = "create failed";
-                }
-            }
-            if (subDvdHandle)
-            {
-                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: DVD stream %d decoded by bale_gpu\n", index);
-            }
-            else
-            {
-                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVD stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
-            }
-        }
-
-        // Bale: the same for DVB subtitles (bale_sub_dvb_* ABI 1). The handle reads the composition and
-        // ancillary page ids from the extradata; its canvas comes from the display definition, else 720x576.
-        if (baleSinkToken && subDvbDecoder > 0 && avCodecCtx && avCodecCtx->codec_id == AV_CODEC_ID_DVB_SUBTITLE)
-        {
-            const auto& api = BaleSubDvbExports::Get();
-            const char* reason = api.unavailableReason;
-            if (api.Available())
-            {
-                auto extradataSize = avCodecCtx->extradata && avCodecCtx->extradata_size > 0 ? static_cast<size_t>(avCodecCtx->extradata_size) : 0;
-                subDvbHandle = api.create(extradataSize ? avCodecCtx->extradata : nullptr, extradataSize);
-                if (!subDvbHandle)
-                {
-                    reason = "create failed";
-                }
-            }
-            if (subDvbHandle)
-            {
-                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: DVB stream %d decoded by bale_gpu\n", index);
-            }
-            else
-            {
-                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVB stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
-            }
-        }
-
-        // Bale: the same for PGS subtitles (bale_sub_pgs_* ABI 1). PGS has no setup bytes; the canvas comes
-        // from each display set's composition.
-        if (baleSinkToken && subPgsDecoder > 0 && avCodecCtx && avCodecCtx->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE)
-        {
-            const auto& api = BaleSubPgsExports::Get();
-            const char* reason = api.unavailableReason;
-            if (api.Available())
-            {
-                subPgsHandle = api.create();
-                if (!subPgsHandle)
-                {
-                    reason = "create failed";
-                }
-            }
-            if (subPgsHandle)
-            {
-                av_log(nullptr, AV_LOG_INFO, "Bale subtitles: PGS stream %d decoded by bale_gpu\n", index);
-            }
-            else
-            {
-                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: PGS stream %d bale_gpu decoder unavailable (%s), FFmpeg decodes\n", index, reason);
-            }
-        }
     }
 
     virtual ~SubtitleProviderBitmap()
     {
-        if (subDvdHandle)
-        {
-            BaleSubDvdExports::Get().destroy(subDvdHandle);
-            subDvdHandle = nullptr;
-        }
-        if (subDvbHandle)
-        {
-            BaleSubDvbExports::Get().destroy(subDvbHandle);
-            subDvbHandle = nullptr;
-        }
-        if (subPgsHandle)
-        {
-            BaleSubPgsExports::Get().destroy(subPgsHandle);
-            subPgsHandle = nullptr;
-        }
     }
 
     // Bale: a sink stream decodes every packet and hands the rects to bale_gpu's overlay instead of
@@ -249,25 +153,6 @@ public:
     {
         SubtitleProvider::Flush(flushBuffers);
 
-        if (subDvdHandle)
-        {
-            // Drops a partly assembled SPU; runs on every flush and seek.
-            BaleSubDvdExports::Get().reset(subDvdHandle);
-        }
-
-        if (subDvbHandle)
-        {
-            // Drops page, region, CLUT and display-definition state; runs on every flush and seek.
-            BaleSubDvbExports::Get().reset(subDvbHandle);
-        }
-
-        if (subPgsHandle)
-        {
-            // Drops the epoch's objects, palettes, windows and a partly joined display set; every flush and seek.
-            BaleSubPgsExports::Get().reset(subPgsHandle);
-            pgsCompositionPts = AV_NOPTS_VALUE;
-        }
-
         if (baleSinkToken && flushBuffers)
         {
             BaleSubtitleSinkExports::Get().flush(baleSinkToken);
@@ -295,27 +180,8 @@ private:
             return;
         }
 
-        // Before the pts check: a PGS segment without a time still belongs to its display set.
-        if (subPgsHandle)
-        {
-            PushPgsToBaleSink(packet);
-            return;
-        }
-
         if (packet->pts == AV_NOPTS_VALUE)
         {
-            return;
-        }
-
-        if (subDvdHandle)
-        {
-            PushDvdToBaleSink(packet);
-            return;
-        }
-
-        if (subDvbHandle)
-        {
-            PushDvbToBaleSink(packet);
             return;
         }
 
@@ -371,90 +237,6 @@ private:
         avsubtitle_free(&subtitle);
     }
 
-    // Same timing and push as the avcodec path above; only the decode step differs. The rects belong to
-    // the handle until the next decode, reset or destroy, and push copies synchronously.
-    void PushDvdToBaleSink(AVPacket* packet)
-    {
-        const auto& api = BaleSubDvdExports::Get();
-        BaleSubDvdEvent dvd{};
-        auto result = api.decode(subDvdHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &dvd);
-        if (result != BALE_SUB_DVD_EVENT)
-        {
-            if (result < 0 && subDvdErrors++ < 5)
-            {
-                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVD packet dropped by bale_gpu (%d)\n", result);
-            }
-            return;
-        }
-
-        // end_ms == 0 means no stop command: the packet duration applies, as for avcodec's 0.
-        auto positionMs = ConvertPosition(packet->pts).count() / 10000;
-        BaleSubBitmapEvent event{};
-        event.start_ms = positionMs + dvd.start_ms;
-        if (dvd.end_ms != UINT32_MAX && dvd.end_ms > dvd.start_ms)
-        {
-            event.end_ms = positionMs + dvd.end_ms;
-        }
-        else if (dvd.end_ms == 0 && packet->duration > 0)
-        {
-            event.end_ms = event.start_ms + ConvertDuration(packet->duration).count() / 10000;
-        }
-        else
-        {
-            event.end_ms = -1;
-        }
-        event.canvas_w = dvd.canvas_w;
-        event.canvas_h = dvd.canvas_h;
-        event.video_w = videoWidth;
-        event.video_h = videoHeight;
-        event.rects = dvd.count > 0 ? dvd.rects : nullptr;
-        event.count = dvd.rects ? dvd.count : 0;
-
-        BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
-    }
-
-    // Same timing and push as the avcodec path, which for DVB gets start 0 and end page_time_out * 1000
-    // from FFmpeg's dvbsub: end 0 (no time-out) takes the packet duration, else the event stays until the
-    // next one. An event with no rects is pushed as a clear, as the avcodec path pushes an empty subtitle.
-    void PushDvbToBaleSink(AVPacket* packet)
-    {
-        const auto& api = BaleSubDvbExports::Get();
-        BaleSubDvbEvent dvb{};
-        auto result = api.decode(subDvbHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &dvb);
-        if (result != BALE_SUB_DVB_EVENT)
-        {
-            if (result < 0 && subDvbErrors++ < 5)
-            {
-                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: DVB packet dropped by bale_gpu (%d)\n", result);
-            }
-            return;
-        }
-
-        auto positionMs = ConvertPosition(packet->pts).count() / 10000;
-        BaleSubBitmapEvent event{};
-        event.start_ms = positionMs + dvb.start_ms;
-        if (dvb.end_ms != UINT32_MAX && dvb.end_ms > dvb.start_ms)
-        {
-            event.end_ms = positionMs + dvb.end_ms;
-        }
-        else if (dvb.end_ms == 0 && packet->duration > 0)
-        {
-            event.end_ms = event.start_ms + ConvertDuration(packet->duration).count() / 10000;
-        }
-        else
-        {
-            event.end_ms = -1;
-        }
-        event.canvas_w = dvb.canvas_w;
-        event.canvas_h = dvb.canvas_h;
-        event.video_w = videoWidth;
-        event.video_h = videoHeight;
-        event.rects = dvb.count > 0 ? dvb.rects : nullptr;
-        event.count = dvb.rects ? dvb.count : 0;
-
-        BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
-    }
-
     // Hands the packet over as it is, with its time on the media timeline; the app copies it at once.
     void PushPacketToBaleSink(AVPacket* packet)
     {
@@ -475,42 +257,6 @@ private:
         {
             av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: packet not taken by bale_gpu (0x%08X)\n", static_cast<unsigned>(result));
         }
-    }
-
-    // The event starts at the display time of its set, the pts of the packet that began with the presentation
-    // composition segment (0x16), and stays until the next event, which may be a clear (no rects). In Matroska one
-    // packet holds the whole set; in MPEG-TS each segment is a packet, and the END segment's time may lie before
-    // the composition's. Without a composition time the packet's own counts; without either nothing is pushed.
-    // Forced flags are not used: like pgssub's default, every object is shown.
-    void PushPgsToBaleSink(AVPacket* packet)
-    {
-        if (packet->data && packet->size > 0 && packet->data[0] == 0x16) pgsCompositionPts = packet->pts;
-        const auto& api = BaleSubPgsExports::Get();
-        BaleSubPgsEvent pgs{};
-        auto result = api.decode(subPgsHandle, packet->data, packet->data ? static_cast<size_t>(packet->size) : 0, &pgs);
-        if (result != BALE_SUB_PGS_EVENT)
-        {
-            if (result < 0 && subPgsErrors++ < 5)
-            {
-                av_log(nullptr, AV_LOG_WARNING, "Bale subtitles: PGS packet dropped by bale_gpu (%d)\n", result);
-            }
-            return;
-        }
-
-        int64_t pts = pgsCompositionPts != AV_NOPTS_VALUE ? pgsCompositionPts : packet->pts;
-        pgsCompositionPts = AV_NOPTS_VALUE;
-        if (pts == AV_NOPTS_VALUE) return;
-        BaleSubBitmapEvent event{};
-        event.start_ms = ConvertPosition(pts).count() / 10000;
-        event.end_ms = -1;
-        event.canvas_w = pgs.canvas_w;
-        event.canvas_h = pgs.canvas_h;
-        event.video_w = videoWidth;
-        event.video_h = videoHeight;
-        event.rects = pgs.count > 0 ? pgs.rects : nullptr;
-        event.count = pgs.rects ? pgs.count : 0;
-
-        BaleSubtitleSinkExports::Get().push(baleSinkToken, &event);
     }
 
     void OnCueEntered(TimedMetadataTrack sender, MediaCueEventArgs args)
@@ -710,15 +456,8 @@ private:
 
 private:
     uint64_t baleSinkToken = 0;
-    void* subDvdHandle = nullptr;
-    unsigned subDvdErrors = 0;
-    void* subDvbHandle = nullptr;
-    void* subPgsHandle = nullptr;
-    unsigned subDvbErrors = 0;
-    unsigned subPgsErrors = 0;
     uint32_t subPacketsCodec = 0;  // BaleSubPacketCodec when packets go to the app undecoded
     unsigned subPacketErrors = 0;
-    int64_t pgsCompositionPts = AV_NOPTS_VALUE; // of the set being joined
     int videoWidth = 0;
     int videoHeight = 0;
     double videoAspectRatio = 0.0;

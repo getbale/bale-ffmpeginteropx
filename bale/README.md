@@ -1846,67 +1846,12 @@ about 2.6 s, including the test's own status calls.
 (`FFMPEG_PREFIX`), also under the address, undefined behaviour and thread sanitizers. These tests don't run in CI,
 and they don't cover `FFmpegReader` or the media source.
 
-## DVD subtitle decoder in bale_gpu
+## Retired bale_gpu subtitle decoders
 
-`bale_sub_dvd_decoder=1` (0..1, unset/0 = FFmpeg's `dvdsub` decoder, as upstream) decodes DVD
-subtitles (VobSub, `AV_CODEC_ID_DVD_SUBTITLE`) with `bale_sub_dvd_*` ABI 1 in Bale's `bale_gpu.dll`
-(Bale's own Rust decoder; contract in `Source/bale_sub_dvd.h`, loader in `Source/BaleSubDvd.h`). It
-applies only to the stream that feeds Bale's bitmap subtitle sink (`bale_subtitle_sink` with
-`bale_subtitle_stream`); the ImageCue path always stays on avcodec. It replaces only the decode step
-in `SubtitleProviderBitmap`: the handle is created from the codec extradata (the .idx header) and the
-codec context's width/height, each packet goes to `bale_sub_dvd_decode`, and an event is pushed with
-the same timing rules as the avcodec path (start = packet pts + start; end = pts + end, or the packet
-duration when there is no stop command, else open-ended). The canvas is the decoder's (the header's
-`size:` line, else the codec size); rects go to the sink unchanged and are pushed before the next
-decode. `E_DATA`/`E_SIZE` packets are dropped (first 5 logged). Every flush and seek calls
-`bale_sub_dvd_reset` to drop a partly assembled SPU. The avcodec context stays open. `forced` is not
-used (the avcodec path ignores `AV_SUBTITLE_FLAG_FORCED` too).
-
-Logs `Bale subtitles: DVD stream N decoded by bale_gpu`, or `Bale subtitles: DVD stream N bale_gpu
-decoder unavailable (reason), FFmpeg decodes` (exports missing, ABI not 1, `create failed`) and
-FFmpeg decodes as before. Linux A/B: identical to FFmpeg 7.1 on all 289 packets of 9 fixtures (a real
-DVD rip and hand-built SPUs covering forced, delayed, faded, recoloured, partly transparent and empty
-subtitles); 0 panics over 500k mutated packets and CodecPrivate strings. Console untested.
-
-## DVB subtitle decoder in bale_gpu
-
-`bale_sub_dvb_decoder=1` (0..1, unset/0 = FFmpeg's `dvbsub` decoder, as upstream) decodes DVB
-subtitles (ETSI EN 300 743, `AV_CODEC_ID_DVB_SUBTITLE`) with `bale_sub_dvb_*` ABI 1 in Bale's
-`bale_gpu.dll` (Bale's own Rust decoder; contract in `Source/bale_sub_dvb.h`, loader in
-`Source/BaleSubDvb.h`). Like the DVD key it applies only to the stream that feeds Bale's bitmap
-subtitle sink; the ImageCue path stays on avcodec. The handle is created from the codec extradata
-(CodecPrivate: page ids), each packet goes to `bale_sub_dvb_decode`, and an event is pushed with the
-avcodec path's timing: start = packet pts (+0); end = pts + page_time_out, or the packet duration when
-the time-out is 0, else open-ended. An event with no rects is pushed as a clear, as the avcodec path
-pushes FFmpeg's empty subtitle. The canvas is the decoder's (display definition, else 720x576). `NONE`
-(state-only packets) pushes nothing; `E_DATA`/`E_SIZE` packets are dropped (first 5 logged), segments
-before the bad one stay applied. Every flush and seek calls `bale_sub_dvb_reset`, dropping page,
-region, CLUT and display-definition state; after a seek the next full page repaints. There is no forced flag.
-
-Logs `Bale subtitles: DVB stream N decoded by bale_gpu`, or `Bale subtitles: DVB stream N bale_gpu
-decoder unavailable (reason), FFmpeg decodes`. Linux A/B against FFmpeg 9.0.2: 640 of 656 packets in
-32 fixtures identical (a real broadcast sample and hand-built sets); the other 16 are four deliberate
-standard-following differences listed in the header (default CLUT instead of a grey ramp, last
-reduced CLUT entry applied, non-modifying-colour pixels keep x advancing, canvas always the display
-definition or 720x576). Console untested.
-
-## PGS subtitle decoder in bale_gpu
-
-`bale_sub_pgs_decoder=1` (0..1, unset/0 = FFmpeg's `pgssub` decoder, as upstream) decodes PGS (Blu-ray)
-subtitles inside films (`AV_CODEC_ID_HDMV_PGS_SUBTITLE`, Matroska and MPEG-TS segments without the `.sup`
-header) with `bale_sub_pgs_*` ABI 1 in Bale's `bale_gpu.dll` (Bale's own Rust decoder; contract in
-`Source/bale_sub_pgs.h`, loader in `Source/BaleSubPgs.h`). Like the DVD and DVB keys it applies only to the
-stream that feeds Bale's bitmap subtitle sink; the ImageCue path stays on avcodec. Each packet goes to
-`bale_sub_pgs_decode` (also segments without a pts); an event starts at the set's display time, the pts of the
-packet that began with its presentation composition segment (0x16), else the completing packet's, and stays
-open-ended until the next event, which may be a clear (no rects). In Matroska a packet holds the whole set; in
-MPEG-TS each segment is a packet and the END segment's time may lie before the composition's (bale.153). The canvas is
-the set's composition size. Forced flags are not used: every object is shown, as with pgssub's default. `NONE`
-pushes nothing; `E_DATA`/`E_SIZE` sets are dropped (first 5 logged). Every flush and seek calls
-`bale_sub_pgs_reset`, dropping the epoch's objects, palettes and windows.
-
-Logs `Bale subtitles: PGS stream N decoded by bale_gpu`, or `Bale subtitles: PGS stream N bale_gpu decoder
-unavailable (reason), FFmpeg decodes`. Console untested.
+`bale_sub_dvd_decoder`, `bale_sub_dvb_decoder` and `bale_sub_pgs_decoder` (bale.118, bale.124, bale.150) decoded
+DVD, DVB and PGS subtitles of the sink stream with Bale's own decoders in `bale_gpu.dll`. Bale now draws these
+formats with HuitzilAV's subtitle crate through `bale_sub_packets` (below) and no longer exports the decoder ABIs,
+so their code is gone. The three keys are still accepted (0..1) and ignored.
 
 ## Undecoded subtitle packets to bale_gpu
 
@@ -1915,8 +1860,7 @@ bitmap subtitle sink to `bale_sub_packets_push` (ABI 1 in `bale_gpu.dll`, mirror
 as it is, also packets without a pts, so the app's decoder (HuitzilAV's subtitle crate) decodes and times them.
 No decoder of bale_gpu or FFmpeg runs for such a stream. Each packet carries the stream's setup bytes, its pts and
 duration in microseconds on the media timeline (`INT64_MIN` / 0 if unknown) and the video size; a flush still
-calls `bale_sub_bitmap_flush`. It takes precedence over `bale_sub_pgs_decoder`, `bale_sub_dvd_decoder` and
-`bale_sub_dvb_decoder`, which apply when the exports are missing. Logs `Bale subtitles: stream N packets go to
+calls `bale_sub_bitmap_flush`. When the exports are missing FFmpeg decodes the stream, as before. Logs `Bale subtitles: stream N packets go to
 bale_gpu undecoded (codec C)` or `... packet route unavailable (reason), decoded here`; a refused push logs its
 HRESULT (first 5). Console untested.
 

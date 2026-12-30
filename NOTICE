@@ -25,12 +25,6 @@ Modifications by the Bale project, starting from upstream commit
              Source/bale_audio_tap.h (copied from Bale)
              Source/BaleAlac.h
              Source/bale_alac.h
-             Source/BaleSubDvd.h
-             Source/bale_sub_dvd.h
-             Source/BaleSubDvb.h
-             Source/bale_sub_dvb.h (copied from Bale)
-             Source/BaleSubPgs.h
-             Source/bale_sub_pgs.h (copied from Bale)
              Source/BaleSubPackets.h
              Source/bale_codecpar.h (copied from Bale)
              Source/BaleCodecPar.h

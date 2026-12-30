@@ -464,17 +464,8 @@ namespace winrt::FFmpegInteropX::implementation
         // Bale: 1 = decode PCM/LPCM (container pcm_*, pcm_bluray, pcm_dvd) with bale_gpu's bale_pcm_* (ABI 1)
         // instead of FFmpeg's pcm_* decoders; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
         int balePcmDecoder = 0;
-        // Bale: 1 = decode DVD subtitles (sink mode only) with bale_gpu's bale_sub_dvd_* (ABI 1) instead of
-        // FFmpeg's dvdsub decoder; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
-        int baleSubDvdDecoder = 0;
-        // Bale: 1 = decode DVB subtitles (sink mode only) with bale_gpu's bale_sub_dvb_* (ABI 1) instead of
-        // FFmpeg's dvbsub decoder; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
-        int baleSubDvbDecoder = 0;
-        // Bale: 1 = decode PGS subtitles (sink mode only) with bale_gpu's bale_sub_pgs_* (ABI 1) instead of
-        // FFmpeg's pgssub decoder; FFmpeg decodes when the exports are missing or create fails. 0 = FFmpeg.
-        int baleSubPgsDecoder = 0;
         // Bale: 1 = hand PGS, DVD and DVB packets of sink streams to bale_gpu undecoded (bale_sub_packets_* ABI 1);
-        // the app's decoder times the events. Before the three decoder keys; unavailable = they apply. 0 = off.
+        // the app's decoder times the events; unavailable = FFmpeg decodes. 0 = off.
         int baleSubPackets = 0;
         // Bale: 1 = shadow mode for bale_gpu's video parameter parser (bale_codecpar_* ABI 1, BaleCodecPar.h):
         // at open each video stream is parsed again and compared with FFmpeg's values, mismatches logged;
