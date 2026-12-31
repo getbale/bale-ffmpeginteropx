@@ -1504,7 +1504,6 @@ namespace winrt::FFmpegInteropX::implementation
         if (baleGpuOutputImages > 0) provider->SetOutputImages(static_cast<uint32_t>(baleGpuOutputImages));
         if (baleGpuDecodeInflight > 0) provider->SetDecodeInflight(static_cast<uint32_t>(baleGpuDecodeInflight));
         if (baleGpuOutputTextures > 0) provider->SetOutputTextureLimit(static_cast<uint32_t>(baleGpuOutputTextures));
-        provider->SetOtherRequestsWaiting(audioRequestsWaiting);
         if (baleDecodeThreadPriority > 0) provider->SetFeederThreadPriority(BaleThreadBoost::ToWin32(baleDecodeThreadPriority));
         if (baleRav1gPerf >= 2) provider->SetPerFrameLog(true);
         // Bale: rav1g's display pass (interface version 2) does the stage's work for BT.2390 (curve 1);
@@ -3454,6 +3453,24 @@ namespace winrt::FFmpegInteropX::implementation
         aheadGeneration++;
     }
 
+    // Bale: while a video sample request waits for a frame, a GPU decoder stream doesn't wait for the
+    // player to return a texture (GpuDecoderSampleProvider::SetSampleRequestWaiting).
+    struct GpuRequestWaitScope
+    {
+        std::shared_ptr<GpuDecoderSampleProvider> stream;
+        explicit GpuRequestWaitScope(std::shared_ptr<MediaSampleProvider> const& provider)
+            : stream(std::dynamic_pointer_cast<GpuDecoderSampleProvider>(provider))
+        {
+            if (stream) stream->SetSampleRequestWaiting(true);
+        }
+        ~GpuRequestWaitScope()
+        {
+            if (stream) stream->SetSampleRequestWaiting(false);
+        }
+        GpuRequestWaitScope(const GpuRequestWaitScope&) = delete;
+        GpuRequestWaitScope& operator=(const GpuRequestWaitScope&) = delete;
+    };
+
     // Called with `mutex` held, from OnSampleRequested for the current FFmpeg software video stream.
     MediaStreamSample FFmpegMediaSource::TakeAheadSample()
     {
@@ -3478,6 +3495,7 @@ namespace winrt::FFmpegInteropX::implementation
         if (aheadQueue.empty() && !aheadEnd)
         {
             auto starvedStart = BaleUploadTiming::Now();
+            GpuRequestWaitScope requestWaiting(aheadStream);
             aheadCv.wait(lock, [this] { return !aheadQueue.empty() || aheadEnd || aheadStop; });
             auto starved = BaleUploadTiming::Now() - starvedStart;
             aheadStarvedCount++;
@@ -3740,27 +3758,7 @@ namespace winrt::FFmpegInteropX::implementation
 
     void FFmpegMediaSource::OnSampleRequested(winrt::Windows::Media::Core::MediaStreamSource const& sender, winrt::Windows::Media::Core::MediaStreamSourceSampleRequestedEventArgs const& args)
     {
-        // Bale: an audio request that waits here while the video request holds the lock ends a GPU decoder
-        // stream's wait for a returned player texture (GpuDecoderSampleProvider::SetOtherRequestsWaiting).
-        std::unique_lock lock(mutex, std::defer_lock);
-        if (args.Request().StreamDescriptor().try_as<AudioStreamDescriptor>())
-        {
-            audioRequestsWaiting->fetch_add(1, std::memory_order_release);
-            try
-            {
-                lock.lock();
-            }
-            catch (...)
-            {
-                audioRequestsWaiting->fetch_sub(1, std::memory_order_release);
-                throw;
-            }
-            audioRequestsWaiting->fetch_sub(1, std::memory_order_release);
-        }
-        else
-        {
-            lock.lock();
-        }
+        std::lock_guard lock(mutex);
         if (isClosed)
         {
             return;
@@ -3793,7 +3791,16 @@ namespace winrt::FFmpegInteropX::implementation
                 {
                     return;
                 }
-                auto sample = UseDecodeAhead() ? TakeAheadSample() : currentVideoStream->GetNextSample();
+                MediaStreamSample sample{ nullptr };
+                if (UseDecodeAhead())
+                {
+                    sample = TakeAheadSample();
+                }
+                else
+                {
+                    GpuRequestWaitScope requestWaiting(currentVideoStream);
+                    sample = currentVideoStream->GetNextSample();
+                }
                 if (RaiseBaleFatal(sender))
                 {
                     return;

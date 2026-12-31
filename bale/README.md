@@ -392,15 +392,19 @@ again after an overrun. The memory line shows `player=` as the textures that exi
 a few for rendering) costs a 150 ms wait per frame while it fills, so keep it above that and check
 overruns stay 0.
 
-The wait also ends, without counting an overrun, as soon as an audio sample request is waiting for the
-media source's lock (counted as `cut=N` on the memory line, checked every 2 ms, so on Windows' default
-timer it can take up to about 16 ms). With decode-ahead, the video request holds that lock while it waits
-for the worker, and the worker waits for a texture; the audio request then can't get in, the audio runs
-dry, the clock stops and the player returns no texture, so the wait always ran its full 150 ms. Bale
-measured this on bale.154 (Series X, rav1g, 4K AV1 at 24 fps from a fragmented MP4 with 500 ms of
-picture, then 500 ms of sound, BufferTime 250 ms, limit 12): one 130–155 ms stop about every 0.5 s,
-25–28 overruns in 13 s, about 24 % of pictures lost; smooth with limit 14, with no limit or with
-BufferTime 125 ms. Console check of the change pending.
+The wait only runs while the decode-ahead worker works ahead. As soon as a video sample request itself
+waits for a frame (the decode-ahead queue is empty, or there is no decode-ahead), the wait ends at once and
+the pool grows (counted as `cut=N` on the memory line, not as an overrun); the extra texture is let go on
+return as before. The player returns textures only while its clock runs, the clock needs audio, and Media
+Foundation raises the next (audio) request only after the waiting video request returns, so a texture wait
+under a waiting request always ran its full 150 ms. Bale measured this on bale.154 (Series X, rav1g, 4K AV1
+at 24 fps → 1080p, fragmented MP4 with 500 ms of picture, then 500 ms of sound, BufferTime 250 ms, limit 12):
+one 130–155 ms stop about every 0.5 s, 25–28 overruns in 13 s, about 24 % of pictures lost; smooth with limit
+14, with no limit or with BufferTime 125 ms. bale.155 ended the wait only for an audio request waiting for the
+media source's lock, which never happens (requests come one at a time): `cut=0`, still 24–43 % lost in 6 of
+7 runs. While the player fills its buffer at the start, requests wait for frames, so the pool may briefly
+reach what it takes without a limit (19–22 textures here) and shrinks back afterwards. Console check of
+bale.156 pending.
 
 Console, Series X, 4K AV1 10-bit SDR → 1080p stage, rav1g `slots=3 parse=2 device=501.5 MiB`,
 inflight 4 (bale.55/56, 2026-11-18; idle app baseline 228 MiB, 275 MiB after prewarm):

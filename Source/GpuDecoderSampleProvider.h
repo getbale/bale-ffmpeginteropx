@@ -153,14 +153,17 @@ public:
         outputTextureLimit = textures == 0 ? 0 : (std::max)(4u, textures);
     }
 
-    // Requests of other streams (audio) that wait for the media source's lock while this stream's
-    // request holds it. The player returns no texture while its audio runs dry, so the texture wait
-    // ends as soon as the count is above 0 and the pool grows at once (the extra texture is let go
-    // on return, as after an overrun). Before the first sample.
-    void SetOtherRequestsWaiting(std::shared_ptr<const std::atomic<uint32_t>> count)
+    // True while a sample request of this stream waits for a frame (the decode-ahead queue is empty, or
+    // no worker runs ahead). The player returns textures only while its clock runs, and its next audio
+    // request comes only after this one returns, so a texture wait then can't end early: it ends at once
+    // and the pool grows (the extra texture is let go on return, as after an overrun).
+    void SetSampleRequestWaiting(bool waiting)
     {
-        std::lock_guard lock(samplesMutex);
-        otherRequestsWaiting = std::move(count);
+        {
+            std::lock_guard lock(samplesMutex);
+            sampleRequestWaiting = waiting;
+        }
+        if (waiting) outputTextureReturned.notify_all();
     }
 
     // Win32 priority of the feeder thread. Before the first sample.
@@ -1503,28 +1506,16 @@ private:
         }
     }
 
-    // With samplesMutex, all player textures out: up to OutputTextureWaitMs for one to come back,
-    // checked every OutputTextureCheckMs for another stream's request waiting (SetOtherRequestsWaiting).
+    // With samplesMutex, all player textures out: up to OutputTextureWaitMs for one to come back, unless
+    // a sample request of this stream waits (SetSampleRequestWaiting); then at once, counted as cut.
     void WaitForReturnedOutputTexture(std::unique_lock<std::mutex>& lock)
     {
-        auto available = [this] { return processedTexturePool->PooledTextureCount() > 0 || OutputTexturesHeld() < outputTextureLimit; };
-        auto otherWaiting = [this] { return otherRequestsWaiting && otherRequestsWaiting->load(std::memory_order_acquire) > 0; };
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(OutputTextureWaitMs);
-        while (true)
-        {
-            if (otherWaiting())
+        auto returned = outputTextureReturned.wait_for(lock, std::chrono::milliseconds(OutputTextureWaitMs), [this]
             {
-                outputTextureWaitsCut++;
-                return;
-            }
-            auto step = (std::min)(std::chrono::steady_clock::now() + std::chrono::milliseconds(OutputTextureCheckMs), deadline);
-            if (outputTextureReturned.wait_until(lock, step, available)) return;
-            if (std::chrono::steady_clock::now() >= deadline)
-            {
-                outputTextureOverruns++;
-                return;
-            }
-        }
+                return sampleRequestWaiting || processedTexturePool->PooledTextureCount() > 0 || OutputTexturesHeld() < outputTextureLimit;
+            });
+        if (!returned) outputTextureOverruns++;
+        else if (processedTexturePool->PooledTextureCount() == 0 && OutputTexturesHeld() >= outputTextureLimit) outputTextureWaitsCut++;
     }
 
     void ReturnTracked(TrackedSample& tracked)
@@ -1641,11 +1632,10 @@ private:
     std::unique_ptr<VideoFrameProcessor> frameProcessor;
     std::shared_ptr<TexturePool> processedTexturePool;
     static constexpr uint32_t OutputTextureWaitMs = 150;
-    static constexpr uint32_t OutputTextureCheckMs = 2;
     uint32_t outputTextureLimit = 0;                  // guarded by samplesMutex
     uint32_t outputTextureOverruns = 0;               // guarded by samplesMutex
     uint32_t outputTextureWaitsCut = 0;               // guarded by samplesMutex
-    std::shared_ptr<const std::atomic<uint32_t>> otherRequestsWaiting; // guarded by samplesMutex
+    bool sampleRequestWaiting = false;                // guarded by samplesMutex
     std::condition_variable outputTextureReturned;    // with samplesMutex
     bool processorInitialized = false;
     bool outputP010 = false;
