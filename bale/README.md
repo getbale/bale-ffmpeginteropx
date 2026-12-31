@@ -1786,7 +1786,9 @@ numbers, the audio ordinals (`bale_audio_ordinal`) and the subtitle list are the
 - Video needs its parameter sets in the extradata, in the form `packaging` states: `bale_codecpar_video`
   (bale_gpu.dll) derives profile, size and pixel format from them. AV1's extradata is the whole `av1C` record
   as libavformat sets it (marker and version byte 0x81, then the configuration OBUs with the sequence header);
-  rav1g, dav1d and the system decoder read it unchanged. AAC needs a config, or ADTS packets and no
+  rav1g, dav1d and the system decoder read it unchanged. Console (Bale, bale.153/154; Bale's normal builds since
+  2026-12-30): two AV1 films, 12 rounds each, and four clips: no missed picture, no stop, stills identical pixel
+  for pixel. AAC needs a config, or ADTS packets and no
   extradata. FLAC, ALAC, Opus and Vorbis need theirs (STREAMINFO, the alac box, OpusHead, the Vorbis headers). PCM
   needs its sample size (8, 16, 24, 32; 32 or 64 for float).
 - Channels: the count only; FFmpeg's default layout for it until a decoder states its own.
