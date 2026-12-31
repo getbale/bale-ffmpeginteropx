@@ -388,7 +388,7 @@ AV1 → 1080p stage output (bale.55, Series X), 5.9 MiB each. With a limit, a fr
 textures out waits up to 150 ms for the player to return one, then grows the pool anyway and
 counts an overrun; textures above the limit are let go when they come back, so the pool shrinks
 again after an overrun. The memory line shows `player=` as the textures that exist now and
-`(limit=N overruns=N)`. A limit below what the player needs to start (its BufferTime in frames plus
+`(limit=N+R overruns=N cut=N)`. A limit below what the player needs to start (its BufferTime in frames plus
 a few for rendering) costs a 150 ms wait per frame while it fills, so keep it above that and check
 overruns stay 0.
 
@@ -403,8 +403,16 @@ one 130–155 ms stop about every 0.5 s, 25–28 overruns in 13 s, about 24 % of
 14, with no limit or with BufferTime 125 ms. bale.155 ended the wait only for an audio request waiting for the
 media source's lock, which never happens (requests come one at a time): `cut=0`, still 24–43 % lost in 6 of
 7 runs. While the player fills its buffer at the start, requests wait for frames, so the pool may briefly
-reach what it takes without a limit (19–22 textures here) and shrinks back afterwards. Console check of
-bale.156 pending.
+reach what it takes without a limit (19–22 textures here) and shrinks back afterwards. bale.156 ended the
+stutter (7 of 7 runs without a missed picture or a stop), but then cut on nearly every picture (`cut=223` of
+240, `starved` 130–147 of 240): one new and one dropped texture per picture, about 0.1 cores more, at 4K
+about 24 MiB per texture. With a fixed limit of 14 it was calm (5 of 5, `starved` 5–12).
+
+So, since bale.157, each overrun or cut during playback raises the limit in force by one, up to 8 above
+`bale_gpu_output_textures`, for the rest of the stream (flushes and seeks keep it). "During playback" means
+after the player has returned a texture since the start or the last flush: while it fills its buffer every
+request waits, and those cuts don't raise it. The memory line shows the setting and the raise as
+`limit=12+2`. Console check of bale.157 pending.
 
 Console, Series X, 4K AV1 10-bit SDR → 1080p stage, rav1g `slots=3 parse=2 device=501.5 MiB`,
 inflight 4 (bale.55/56, 2026-11-18; idle app baseline 228 MiB, 275 MiB after prewarm):

@@ -146,7 +146,9 @@ public:
     // At most this many player-side textures exist at once (0 = no limit, the default). When all of them
     // are with the player, the next frame waits up to OutputTextureWaitMs for one to come back and
     // only then grows the pool, so a limit below what the player holds costs a short wait, never a
-    // stall. Values below 4 act as 4. Before the first sample.
+    // stall. Each such overrun or cut wait (SetSampleRequestWaiting) during playback raises the limit
+    // in force by one, up to 8 above this value, for the rest of the stream. Values below 4 act as 4.
+    // Before the first sample.
     void SetOutputTextureLimit(uint32_t textures)
     {
         std::lock_guard lock(samplesMutex);
@@ -376,6 +378,10 @@ public:
         listedPts.clear();
         DrainDecoder();
         ReturnTrackedSamples();
+        {
+            std::lock_guard lock(samplesMutex);
+            playerReturnedTexture = false; // the player fills its buffer again
+        }
         ReleasePending();
         awaitKeyFrame = true;
         inputEnded = false;
@@ -658,12 +664,13 @@ private:
             uint32_t images = 0;
             uint64_t imageBytes = 0;
             pool->Footprint(images, imageBytes);
-            uint32_t player = 0, limit = 0, overruns = 0, cut = 0;
+            uint32_t player = 0, limit = 0, raised = 0, overruns = 0, cut = 0;
             {
                 std::lock_guard lock(samplesMutex);
                 // Textures that exist now: with the player plus kept for reuse.
                 player = OutputTexturesHeld() + (processedTexturePool ? static_cast<uint32_t>(processedTexturePool->PooledTextureCount()) : 0u);
                 limit = outputTextureLimit;
+                raised = outputTextureLimitRaise;
                 overruns = outputTextureOverruns;
                 cut = outputTextureWaitsCut;
             }
@@ -673,9 +680,9 @@ private:
             try { app = winrt::Windows::System::MemoryManager::AppMemoryUsage(); } catch (...) {}
             constexpr double MiB = 1024.0 * 1024.0;
             av_log(nullptr, AV_LOG_INFO,
-                "%s: memory (%s) decoder=%.1f MiB images=%u x %.1f = %.1f MiB player=%u x %.1f = %.1f MiB (limit=%u overruns=%u cut=%u) stream total=%.1f MiB app=%.1f MiB\n",
+                "%s: memory (%s) decoder=%.1f MiB images=%u x %.1f = %.1f MiB player=%u x %.1f = %.1f MiB (limit=%u+%u overruns=%u cut=%u) stream total=%.1f MiB app=%.1f MiB\n",
                 logName, when, decoderBytes / MiB, images, images ? imageBytes / MiB / images : 0.0, imageBytes / MiB,
-                player, PlayerTextureBytes() / MiB, playerBytes / MiB, limit, overruns, cut, (decoderBytes + imageBytes + playerBytes) / MiB, app / MiB);
+                player, PlayerTextureBytes() / MiB, playerBytes / MiB, limit, raised, overruns, cut, (decoderBytes + imageBytes + playerBytes) / MiB, app / MiB);
         }
         catch (...)
         {
@@ -1387,7 +1394,7 @@ private:
             {
                 std::unique_lock lock(samplesMutex);
                 if (!processedTexturePool) processedTexturePool = std::make_shared<TexturePool>(rendererDevice, 5);
-                if (outputTextureLimit > 0 && processedTexturePool->PooledTextureCount() == 0 && OutputTexturesHeld() >= outputTextureLimit)
+                if (outputTextureLimit > 0 && processedTexturePool->PooledTextureCount() == 0 && OutputTexturesHeld() >= OutputTextureLimitInForce())
                 {
                     WaitForReturnedOutputTexture(lock);
                 }
@@ -1512,10 +1519,22 @@ private:
     {
         auto returned = outputTextureReturned.wait_for(lock, std::chrono::milliseconds(OutputTextureWaitMs), [this]
             {
-                return sampleRequestWaiting || processedTexturePool->PooledTextureCount() > 0 || OutputTexturesHeld() < outputTextureLimit;
+                return sampleRequestWaiting || processedTexturePool->PooledTextureCount() > 0 || OutputTexturesHeld() < OutputTextureLimitInForce();
             });
+        bool cut = returned && processedTexturePool->PooledTextureCount() == 0 && OutputTexturesHeld() >= OutputTextureLimitInForce();
         if (!returned) outputTextureOverruns++;
-        else if (processedTexturePool->PooledTextureCount() == 0 && OutputTexturesHeld() >= outputTextureLimit) outputTextureWaitsCut++;
+        if (cut) outputTextureWaitsCut++;
+        // Once the player plays (it has returned a texture since the start or the last flush), it needs
+        // more than the limit: keep the texture the pool grows by now for the rest of the stream (flushes
+        // and seeks included), up to OutputTextureLimitMaxRaise above the setting. While it fills its
+        // buffer, requests wait for every frame, so those waits don't raise it.
+        if ((!returned || cut) && playerReturnedTexture && outputTextureLimitRaise < OutputTextureLimitMaxRaise) outputTextureLimitRaise++;
+    }
+
+    // With samplesMutex. The setting plus what cuts and overruns raised it by; 0 = no limit.
+    uint32_t OutputTextureLimitInForce() const
+    {
+        return outputTextureLimit == 0 ? 0 : outputTextureLimit + outputTextureLimitRaise;
     }
 
     void ReturnTracked(TrackedSample& tracked)
@@ -1531,7 +1550,7 @@ private:
             // A replacement pool must never receive textures of an earlier one.
             auto outputPool = tracked.outputPool.lock();
             // Over the limit (after an overrun): let the texture go instead of keeping it.
-            bool keep = outputTextureLimit == 0 || (outputPool && OutputTexturesHeld() + outputPool->PooledTextureCount() < outputTextureLimit);
+            bool keep = outputTextureLimit == 0 || (outputPool && OutputTexturesHeld() + outputPool->PooledTextureCount() < OutputTextureLimitInForce());
             if (keep && outputPool && outputPool == processedTexturePool) outputPool->ReturnTexture(tracked.output);
             tracked.output = nullptr;
             outputTextureReturned.notify_all();
@@ -1551,6 +1570,7 @@ private:
                 tracked = std::move(entry->second);
                 trackedSamples.erase(entry);
                 DetachProcessed(sampleNative, tracked.token);
+                playerReturnedTexture = true;
             }
             ReturnTracked(tracked);
         }
@@ -1633,6 +1653,9 @@ private:
     std::shared_ptr<TexturePool> processedTexturePool;
     static constexpr uint32_t OutputTextureWaitMs = 150;
     uint32_t outputTextureLimit = 0;                  // guarded by samplesMutex
+    static constexpr uint32_t OutputTextureLimitMaxRaise = 8;
+    uint32_t outputTextureLimitRaise = 0;             // guarded by samplesMutex
+    bool playerReturnedTexture = false;               // guarded by samplesMutex; since the start or the last flush
     uint32_t outputTextureOverruns = 0;               // guarded by samplesMutex
     uint32_t outputTextureWaitsCut = 0;               // guarded by samplesMutex
     bool sampleRequestWaiting = false;                // guarded by samplesMutex
