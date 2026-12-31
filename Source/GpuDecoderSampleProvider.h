@@ -153,6 +153,16 @@ public:
         outputTextureLimit = textures == 0 ? 0 : (std::max)(4u, textures);
     }
 
+    // Requests of other streams (audio) that wait for the media source's lock while this stream's
+    // request holds it. The player returns no texture while its audio runs dry, so the texture wait
+    // ends as soon as the count is above 0 and the pool grows at once (the extra texture is let go
+    // on return, as after an overrun). Before the first sample.
+    void SetOtherRequestsWaiting(std::shared_ptr<const std::atomic<uint32_t>> count)
+    {
+        std::lock_guard lock(samplesMutex);
+        otherRequestsWaiting = std::move(count);
+    }
+
     // Win32 priority of the feeder thread. Before the first sample.
     // Lets the decoder write the stage's output itself (GpuVideoDecoder::SetDisplayOutput): the size,
     // depth and dither the stage would use, and the container's colour code points. Only when the stage
@@ -645,13 +655,14 @@ private:
             uint32_t images = 0;
             uint64_t imageBytes = 0;
             pool->Footprint(images, imageBytes);
-            uint32_t player = 0, limit = 0, overruns = 0;
+            uint32_t player = 0, limit = 0, overruns = 0, cut = 0;
             {
                 std::lock_guard lock(samplesMutex);
                 // Textures that exist now: with the player plus kept for reuse.
                 player = OutputTexturesHeld() + (processedTexturePool ? static_cast<uint32_t>(processedTexturePool->PooledTextureCount()) : 0u);
                 limit = outputTextureLimit;
                 overruns = outputTextureOverruns;
+                cut = outputTextureWaitsCut;
             }
             uint64_t playerBytes = player * PlayerTextureBytes();
             uint64_t decoderBytes = gpuDecoder ? gpuDecoder->DeviceBytes() : 0;
@@ -659,9 +670,9 @@ private:
             try { app = winrt::Windows::System::MemoryManager::AppMemoryUsage(); } catch (...) {}
             constexpr double MiB = 1024.0 * 1024.0;
             av_log(nullptr, AV_LOG_INFO,
-                "%s: memory (%s) decoder=%.1f MiB images=%u x %.1f = %.1f MiB player=%u x %.1f = %.1f MiB (limit=%u overruns=%u) stream total=%.1f MiB app=%.1f MiB\n",
+                "%s: memory (%s) decoder=%.1f MiB images=%u x %.1f = %.1f MiB player=%u x %.1f = %.1f MiB (limit=%u overruns=%u cut=%u) stream total=%.1f MiB app=%.1f MiB\n",
                 logName, when, decoderBytes / MiB, images, images ? imageBytes / MiB / images : 0.0, imageBytes / MiB,
-                player, PlayerTextureBytes() / MiB, playerBytes / MiB, limit, overruns, (decoderBytes + imageBytes + playerBytes) / MiB, app / MiB);
+                player, PlayerTextureBytes() / MiB, playerBytes / MiB, limit, overruns, cut, (decoderBytes + imageBytes + playerBytes) / MiB, app / MiB);
         }
         catch (...)
         {
@@ -1375,9 +1386,7 @@ private:
                 if (!processedTexturePool) processedTexturePool = std::make_shared<TexturePool>(rendererDevice, 5);
                 if (outputTextureLimit > 0 && processedTexturePool->PooledTextureCount() == 0 && OutputTexturesHeld() >= outputTextureLimit)
                 {
-                    auto returned = outputTextureReturned.wait_for(lock, std::chrono::milliseconds(OutputTextureWaitMs),
-                        [this] { return processedTexturePool->PooledTextureCount() > 0 || OutputTexturesHeld() < outputTextureLimit; });
-                    if (!returned) outputTextureOverruns++;
+                    WaitForReturnedOutputTexture(lock);
                 }
                 winrt::check_hresult(processedTexturePool->GetTexture(outputWidth, outputHeight, outputFormat,
                     D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, frameProcessor ? frameProcessor->OutputBindFlags() : 0u,
@@ -1491,6 +1500,30 @@ private:
         catch (...)
         {
             return 0;
+        }
+    }
+
+    // With samplesMutex, all player textures out: up to OutputTextureWaitMs for one to come back,
+    // checked every OutputTextureCheckMs for another stream's request waiting (SetOtherRequestsWaiting).
+    void WaitForReturnedOutputTexture(std::unique_lock<std::mutex>& lock)
+    {
+        auto available = [this] { return processedTexturePool->PooledTextureCount() > 0 || OutputTexturesHeld() < outputTextureLimit; };
+        auto otherWaiting = [this] { return otherRequestsWaiting && otherRequestsWaiting->load(std::memory_order_acquire) > 0; };
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(OutputTextureWaitMs);
+        while (true)
+        {
+            if (otherWaiting())
+            {
+                outputTextureWaitsCut++;
+                return;
+            }
+            auto step = (std::min)(std::chrono::steady_clock::now() + std::chrono::milliseconds(OutputTextureCheckMs), deadline);
+            if (outputTextureReturned.wait_until(lock, step, available)) return;
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                outputTextureOverruns++;
+                return;
+            }
         }
     }
 
@@ -1608,8 +1641,11 @@ private:
     std::unique_ptr<VideoFrameProcessor> frameProcessor;
     std::shared_ptr<TexturePool> processedTexturePool;
     static constexpr uint32_t OutputTextureWaitMs = 150;
+    static constexpr uint32_t OutputTextureCheckMs = 2;
     uint32_t outputTextureLimit = 0;                  // guarded by samplesMutex
     uint32_t outputTextureOverruns = 0;               // guarded by samplesMutex
+    uint32_t outputTextureWaitsCut = 0;               // guarded by samplesMutex
+    std::shared_ptr<const std::atomic<uint32_t>> otherRequestsWaiting; // guarded by samplesMutex
     std::condition_variable outputTextureReturned;    // with samplesMutex
     bool processorInitialized = false;
     bool outputP010 = false;

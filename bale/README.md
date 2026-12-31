@@ -392,6 +392,16 @@ again after an overrun. The memory line shows `player=` as the textures that exi
 a few for rendering) costs a 150 ms wait per frame while it fills, so keep it above that and check
 overruns stay 0.
 
+The wait also ends, without counting an overrun, as soon as an audio sample request is waiting for the
+media source's lock (counted as `cut=N` on the memory line, checked every 2 ms, so on Windows' default
+timer it can take up to about 16 ms). With decode-ahead, the video request holds that lock while it waits
+for the worker, and the worker waits for a texture; the audio request then can't get in, the audio runs
+dry, the clock stops and the player returns no texture, so the wait always ran its full 150 ms. Bale
+measured this on bale.154 (Series X, rav1g, 4K AV1 at 24 fps from a fragmented MP4 with 500 ms of
+picture, then 500 ms of sound, BufferTime 250 ms, limit 12): one 130–155 ms stop about every 0.5 s,
+25–28 overruns in 13 s, about 24 % of pictures lost; smooth with limit 14, with no limit or with
+BufferTime 125 ms. Console check of the change pending.
+
 Console, Series X, 4K AV1 10-bit SDR → 1080p stage, rav1g `slots=3 parse=2 device=501.5 MiB`,
 inflight 4 (bale.55/56, 2026-11-18; idle app baseline 228 MiB, 275 MiB after prewarm):
 

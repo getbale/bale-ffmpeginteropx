@@ -1504,6 +1504,7 @@ namespace winrt::FFmpegInteropX::implementation
         if (baleGpuOutputImages > 0) provider->SetOutputImages(static_cast<uint32_t>(baleGpuOutputImages));
         if (baleGpuDecodeInflight > 0) provider->SetDecodeInflight(static_cast<uint32_t>(baleGpuDecodeInflight));
         if (baleGpuOutputTextures > 0) provider->SetOutputTextureLimit(static_cast<uint32_t>(baleGpuOutputTextures));
+        provider->SetOtherRequestsWaiting(audioRequestsWaiting);
         if (baleDecodeThreadPriority > 0) provider->SetFeederThreadPriority(BaleThreadBoost::ToWin32(baleDecodeThreadPriority));
         if (baleRav1gPerf >= 2) provider->SetPerFrameLog(true);
         // Bale: rav1g's display pass (interface version 2) does the stage's work for BT.2390 (curve 1);
@@ -3739,7 +3740,27 @@ namespace winrt::FFmpegInteropX::implementation
 
     void FFmpegMediaSource::OnSampleRequested(winrt::Windows::Media::Core::MediaStreamSource const& sender, winrt::Windows::Media::Core::MediaStreamSourceSampleRequestedEventArgs const& args)
     {
-        std::lock_guard lock(mutex);
+        // Bale: an audio request that waits here while the video request holds the lock ends a GPU decoder
+        // stream's wait for a returned player texture (GpuDecoderSampleProvider::SetOtherRequestsWaiting).
+        std::unique_lock lock(mutex, std::defer_lock);
+        if (args.Request().StreamDescriptor().try_as<AudioStreamDescriptor>())
+        {
+            audioRequestsWaiting->fetch_add(1, std::memory_order_release);
+            try
+            {
+                lock.lock();
+            }
+            catch (...)
+            {
+                audioRequestsWaiting->fetch_sub(1, std::memory_order_release);
+                throw;
+            }
+            audioRequestsWaiting->fetch_sub(1, std::memory_order_release);
+        }
+        else
+        {
+            lock.lock();
+        }
         if (isClosed)
         {
             return;

@@ -355,6 +355,8 @@ namespace winrt::FFmpegInteropX::implementation
         MediaThumbnailData thumbnailData = nullptr;
 
         std::recursive_mutex mutex;
+        // Bale: audio sample requests waiting for `mutex`; read by GPU decoder streams (SetOtherRequestsWaiting).
+        std::shared_ptr<std::atomic<uint32_t>> audioRequestsWaiting = std::make_shared<std::atomic<uint32_t>>(0u);
 
         // Bale tuning, read from FFmpegOptions keys starting with "bale_" (never passed to FFmpeg).
         int baleDecodeAheadFrames = 0;
