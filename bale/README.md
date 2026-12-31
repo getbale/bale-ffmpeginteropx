@@ -412,7 +412,10 @@ So, since bale.157, each overrun or cut during playback raises the limit in forc
 `bale_gpu_output_textures`, for the rest of the stream (flushes and seeks keep it). "During playback" means
 after the player has returned a texture since the start or the last flush: while it fills its buffer every
 request waits, and those cuts don't raise it. The memory line shows the setting and the raise as
-`limit=12+2`. Console check of bale.157 pending.
+`limit=12+2`. Console (Bale build 507, bale.157, same film through HuitzilAV's packet source, 5 starts of 13 s):
+0 missed frames in 4 runs, one 55 ms hiccup in the fifth during a 300 ms network read; 2–10 cuts per run
+instead of one per picture; raise at the end +2, +2 and +7 (the +7 after 2 overruns and 10 cuts in the first
+seconds, so the start can still raise it; app 552 MiB against 496 MiB with FFmpeg's reader at that point).
 
 Console, Series X, 4K AV1 10-bit SDR → 1080p stage, rav1g `slots=3 parse=2 device=501.5 MiB`,
 inflight 4 (bale.55/56, 2026-11-18; idle app baseline 228 MiB, 275 MiB after prewarm):
