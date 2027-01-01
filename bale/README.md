@@ -745,7 +745,10 @@ the stream's end), Starting drops only that mark and keeps the queued samples (b
 the whole queue, so a Starting without a position (no seek) lost the pictures decoded ahead. Bale saw it on
 the console with bale.157: an AV1 film from a forward-only packet source (1080p, rav1g, 250 ms video buffer)
 lost 1–7 pictures right after the second one in 4 of 5 starts (samples 84–334 ms never came, the picture
-stood still for up to 0.33 s). A cancel that ends the decoder's own wait for an image still loses that unit
+stood still for up to 0.33 s). Console with bale.158 (Bale 0.2.9032.515, same setup): 0 of 6 starts lose a
+picture among the first 40; 30 s skips and resumes work (about 450 ms quicker than with FFmpeg's demuxer,
+2 rounds); after a 15 s network cut the film goes on by itself at its place. Pause and resume not tried.
+A cancel that ends the decoder's own wait for an image still loses that unit
 and resyncs at a key frame. Exact (non-fast) seeks deliver frames from the key frame on, as
 the other FFmpeg paths do; Bale uses fast seek for AV1.
 
