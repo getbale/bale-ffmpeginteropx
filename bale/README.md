@@ -740,7 +740,13 @@ decoding) and the sample thread's wait for a frame (it checks every 20 ms). Flus
 paused) bumps the generation, drains rav1g (image requests fail meanwhile; drain errors are
 part of the seek), returns older frames unsent and skips packets until a key frame; the
 decoder is kept. Starting ends the cancel and, if the cancel failed a decode, drains and
-waits for a key frame too. Exact (non-fast) seeks deliver frames from the key frame on, as
+waits for a key frame too. When the cancel ended the decode-ahead worker's request (which marks
+the stream's end), Starting drops only that mark and keeps the queued samples (bale.158): before, it cleared
+the whole queue, so a Starting without a position (no seek) lost the pictures decoded ahead. Bale saw it on
+the console with bale.157: an AV1 film from a forward-only packet source (1080p, rav1g, 250 ms video buffer)
+lost 1–7 pictures right after the second one in 4 of 5 starts (samples 84–334 ms never came, the picture
+stood still for up to 0.33 s). A cancel that ends the decoder's own wait for an image still loses that unit
+and resyncs at a key frame. Exact (non-fast) seeks deliver frames from the key frame on, as
 the other FFmpeg paths do; Bale uses fast seek for AV1.
 
 **Output.** Fixed at stream creation:

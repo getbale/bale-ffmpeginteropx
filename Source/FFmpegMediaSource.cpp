@@ -3427,6 +3427,15 @@ namespace winrt::FFmpegInteropX::implementation
         PauseGpuDecoderFeeders(true);
     }
 
+    // Called with `mutex` held and the worker paused. A cancel ended the worker's sample request, which
+    // marked the stream's end; the stream goes on, so the mark goes and the queued samples stay.
+    void FFmpegMediaSource::AheadDropEndMark()
+    {
+        std::lock_guard lock(aheadMutex);
+        aheadEnd = false;
+        aheadCv.notify_all();
+    }
+
     void FFmpegMediaSource::AheadResume()
     {
         PauseGpuDecoderFeeders(false);
@@ -3749,7 +3758,9 @@ namespace winrt::FFmpegInteropX::implementation
         }
         if (cancelledRequest)
         {
-            AheadPauseScope clearAhead(this, true);
+            // Only the end mark goes: a seek above has cleared the queue already, and without one the
+            // queued samples are the stream's next pictures.
+            AheadDropEndMark();
         }
 
         isFirstSeek = false;

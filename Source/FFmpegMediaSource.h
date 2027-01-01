@@ -545,6 +545,7 @@ namespace winrt::FFmpegInteropX::implementation
         unsigned aheadTimedSamples = 0, aheadStarvedCount = 0;
         void AheadLoop();
         void AheadPause(bool clear);
+        void AheadDropEndMark();
         void AheadResume();
         void AheadShutdown();
         bool UseDecodeAhead();
